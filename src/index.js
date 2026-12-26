@@ -675,11 +675,13 @@ const BOT_NAME = "Leon";
 
 async function enforceBotName(guild) {
   try {
+    const updates = { bio: null };
     if (guild.members.me?.nickname !== BOT_NAME) {
-      await guild.members.editMe({ nick: BOT_NAME });
+      updates.nick = BOT_NAME;
     }
+    await guild.members.editMe(updates);
   } catch (error) {
-    console.warn(`Could not set nickname in ${guild.name}:`, error.message);
+    console.warn(`Could not update profile in ${guild.name}:`, error.message);
   }
 }
 
