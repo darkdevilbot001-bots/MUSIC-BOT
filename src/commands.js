@@ -23,5 +23,10 @@ export const commands = [
   new SlashCommandBuilder().setName("queue").setDescription("Show the current queue"),
   new SlashCommandBuilder().setName("nowplaying").setDescription("Show the current track"),
   new SlashCommandBuilder().setName("shuffle").setDescription("Shuffle the queued tracks"),
-  new SlashCommandBuilder().setName("autoplay").setDescription("Toggle automatic queue continuation")
+  new SlashCommandBuilder().setName("autoplay").setDescription("Toggle automatic queue continuation"),
+  new SlashCommandBuilder().setName("247").setDescription("Toggle 24/7 mode to keep the bot in the voice channel"),
+  new SlashCommandBuilder()
+    .setName("playlist")
+    .setDescription("Play or queue all tracks from a YouTube playlist URL")
+    .addStringOption((option) => option.setName("url").setDescription("YouTube playlist URL").setRequired(true))
 ].map((command) => command.toJSON());

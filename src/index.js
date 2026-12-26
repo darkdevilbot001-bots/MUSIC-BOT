@@ -106,7 +106,7 @@ const controls = (state) => {
     : `### ${headerEmoji("playing", "🎵")} **Now Playing**`;
   const nextLine = state?.queue?.length ? `\n-# ✦ **Next Up:** ${state.queue[0].title}` : "";
   const body = track
-    ? `${header}\n**[${track.title}](${track.url})**\n-# ✦ **Artist:** ${track.author}\n-# ✦ **Queue:** \`${state.queue.length}\`  •  **Vol:** \`${state.volume}%\`  •  **Loop:** ${state.loop ? "`On`" : "`Off`"}  •  **By:** ${state.requester || "Unknown"}${nextLine}${progressBar(state)}`
+    ? `${header}\n**[${track.title}](${track.url})**\n-# ✦ **Artist:** ${track.author}\n-# ✦ **Queue:** \`${state.queue.length}\`  •  **Vol:** \`${state.volume}%\`  •  **Loop:** ${state.loop ? "`On`" : "`Off`"}  •  **Auto:** ${state.autoplay ? "`On`" : "`Off`"}  •  **24/7:** ${state.stay247 ? "`On`" : "`Off`"}\n-# ✦ **By:** ${state.requester || "Unknown"}${nextLine}${progressBar(state)}`
     : `### ${headerEmoji("playing", "🎵")} **Now Playing**\n\nNothing is playing right now.`;
 
   return [
@@ -202,6 +202,29 @@ function startProgressTimer(state) {
   }, 5_000);
 }
 
+// Extract up to 50 tracks from a YouTube playlist URL using flat-playlist for fast loading.
+async function resolvePlaylist(url) {
+  const stdout = await ytDlp.execPromise([
+    "--js-runtimes", `node:${process.execPath}`,
+    "--flat-playlist",
+    "--playlist-end", "50",
+    "--no-warnings",
+    "--skip-download",
+    "--dump-single-json",
+    url
+  ]);
+  const data = JSON.parse(stdout);
+  const entries = (data.entries || []).filter((entry) => entry?.url || entry?.id);
+  if (!entries.length) throw new Error("No tracks found in playlist");
+  return entries.map((entry) => ({
+    title: entry.title || "Unknown title",
+    author: entry.channel || entry.uploader || data.uploader || "Unknown",
+    url: entry.webpage_url || (entry.url?.startsWith("http") ? entry.url : `https://www.youtube.com/watch?v=${entry.id}`),
+    duration: entry.duration || 0,
+    thumbnail: entry.thumbnail || entry.thumbnails?.at(-1)?.url || null
+  }));
+}
+
 function getState(guildId) {
   let state = players.get(guildId);
   if (!state) {
@@ -211,8 +234,10 @@ function getState(guildId) {
       connection: null,
       audioPlayer: createAudioPlayer(),
       textId: null,
+      voiceChannelId: null,
       loop: false,
       autoplay: false,
+      stay247: false,
       volume: 100,
       history: [],
       requester: null,
@@ -315,6 +340,7 @@ async function createResource(track, seekSeconds = 0, volume = 100) {
 }
 
 async function ensureVoiceConnection(guild, voiceChannel, state) {
+  state.voiceChannelId = voiceChannel.id;
   const needsJoin =
     !state.connection ||
     state.connection.state.status === VoiceConnectionStatus.Destroyed ||
@@ -340,6 +366,15 @@ async function ensureVoiceConnection(guild, voiceChannel, state) {
           entersState(state.connection, VoiceConnectionStatus.Connecting, 5_000)
         ]);
       } catch {
+        if (state.stay247 && state.voiceChannelId) {
+          const channel = guild.channels.cache.get(state.voiceChannelId);
+          if (channel) {
+            state.connection?.destroy();
+            state.connection = null;
+            await ensureVoiceConnection(guild, channel, state).catch(() => {});
+            return;
+          }
+        }
         stopProgressTimer(state);
         state.queue.length = 0;
         state.current = null;
@@ -517,7 +552,51 @@ client.on("interactionCreate", async (interaction) => {
   }
   if (command === "autoplay") {
     state.autoplay = !state.autoplay;
-    await interaction.reply({ content: state.autoplay ? "Autoplay enabled." : "Autoplay disabled.", flags: MessageFlags.Ephemeral });
+    state.panelMessage?.edit({ components: controls(state), flags: MessageFlags.IsComponentsV2 }).catch(() => {});
+    await interaction.reply({ content: state.autoplay ? "Autoplay **enabled**." : "Autoplay **disabled**.", flags: MessageFlags.Ephemeral });
+    return;
+  }
+  if (command === "247") {
+    state.stay247 = !state.stay247;
+    if (state.stay247 && interaction.member?.voice?.channel && (!state.connection || state.connection.state.status === VoiceConnectionStatus.Destroyed)) {
+      await ensureVoiceConnection(interaction.guild, interaction.member.voice.channel, state).catch(() => {});
+    }
+    state.panelMessage?.edit({ components: controls(state), flags: MessageFlags.IsComponentsV2 }).catch(() => {});
+    await interaction.reply({
+      content: state.stay247 ? "24/7 mode **enabled** — bot will stay in the voice channel." : "24/7 mode **disabled**.",
+      flags: MessageFlags.Ephemeral
+    });
+    return;
+  }
+  if (command === "playlist") {
+    const voiceChannel = interaction.member?.voice?.channel;
+    if (!voiceChannel) return interaction.reply({ content: "Join a voice channel first.", flags: MessageFlags.Ephemeral });
+    await interaction.deferReply();
+    try {
+      const [tracks] = await Promise.all([
+        resolvePlaylist(interaction.options.getString("url", true)),
+        ensureVoiceConnection(interaction.guild, voiceChannel, state)
+      ]);
+      state.queue.push(...tracks);
+      state.requester = interaction.user.tag;
+      state.textId = interaction.channelId;
+
+      const wasIdle = state.audioPlayer.state.status === AudioPlayerStatus.Idle || !state.current;
+      if (wasIdle) {
+        await playNext(guildId);
+      }
+      state.panelMessage = await interaction.editReply({
+        components: controls(state),
+        flags: MessageFlags.IsComponentsV2
+      });
+      await interaction.followUp({
+        content: `Queued **${tracks.length}** tracks from playlist.`,
+        flags: MessageFlags.Ephemeral
+      });
+    } catch (error) {
+      console.error("Playlist failed:", error);
+      await interaction.editReply(`Could not load playlist: ${error.message}`).catch(() => {});
+    }
     return;
   }
   if (command === "queue") {
@@ -592,9 +671,22 @@ client.on("interactionCreate", async (interaction) => {
   }
 });
 
+const BOT_NAME = "Leon";
+
+async function enforceBotName(guild) {
+  try {
+    if (guild.members.me?.nickname !== BOT_NAME) {
+      await guild.members.editMe({ nick: BOT_NAME });
+    }
+  } catch (error) {
+    console.warn(`Could not set nickname in ${guild.name}:`, error.message);
+  }
+}
+
 client.on("guildCreate", async (guild) => {
   try {
     await guild.commands.set(commands);
+    await enforceBotName(guild);
     console.log(`Synced slash commands to new guild: ${guild.name} (${guild.id})`);
   } catch (error) {
     console.warn(`Could not sync commands to guild ${guild.id}:`, error.message);
@@ -604,6 +696,11 @@ client.on("guildCreate", async (guild) => {
 client.on("error", (error) => console.error("Discord client error:", error));
 client.once("clientReady", async () => {
   try {
+    if (client.user.username !== BOT_NAME) {
+      await client.user.setUsername(BOT_NAME).catch((err) => {
+        console.warn("Global username update skipped:", err.message);
+      });
+    }
     await client.application.fetch();
     const fetched = await client.application.emojis.fetch();
     for (const emoji of fetched.values()) {
@@ -614,9 +711,14 @@ client.once("clientReady", async () => {
     console.warn("Could not fetch application emojis:", error.message);
   }
   try {
-    await Promise.all(client.guilds.cache.map((guild) => guild.commands.set(commands)));
+    await Promise.all(
+      client.guilds.cache.map(async (guild) => {
+        await guild.commands.set(commands);
+        await enforceBotName(guild);
+      })
+    );
     await client.application.commands.set([]);
-    console.log(`Synced slash commands to ${client.guilds.cache.size} guild(s).`);
+    console.log(`Synced slash commands and Leon name to ${client.guilds.cache.size} guild(s).`);
   } catch (error) {
     console.warn("Could not sync guild commands:", error.message);
   }
