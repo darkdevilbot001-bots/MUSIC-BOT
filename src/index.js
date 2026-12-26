@@ -1,7 +1,5 @@
 import {
-  ActionRowBuilder,
-  ButtonBuilder,
-  ButtonStyle,
+  ActivityType,
   Client,
   GatewayIntentBits,
   MessageFlags
@@ -461,6 +459,65 @@ client.on("interactionCreate", async (interaction) => {
   }
 
   const command = interaction.commandName;
+function isBotOwner(userId) {
+  const owner = client.application?.owner;
+  if (!owner) return false;
+  if ("members" in owner) return owner.members.has(userId);
+  return owner.id === userId;
+}
+
+  if (command === "bot") {
+    if (!isBotOwner(interaction.user.id)) {
+      return interaction.reply({ content: "Only the bot owner can change bot profile settings.", flags: MessageFlags.Ephemeral });
+    }
+    const sub = interaction.options.getSubcommand();
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    try {
+      if (sub === "avatar" || sub === "banner") {
+        const attachment = interaction.options.getAttachment("file");
+        const url = interaction.options.getString("url");
+        const media = attachment?.url || url;
+        if (!media) {
+          await interaction.editReply("Provide an uploaded `file` or an image/GIF `url`.");
+          return;
+        }
+        if (sub === "avatar") {
+          await client.user.setAvatar(media);
+          await interaction.editReply("Bot DP (avatar) updated.");
+        } else {
+          await client.user.setBanner(media);
+          await interaction.editReply("Bot background (banner) updated.");
+        }
+      } else if (sub === "name") {
+        const name = interaction.options.getString("text", true);
+        await client.user.setUsername(name);
+        await interaction.editReply(`Bot name updated to **${name}**.`);
+      } else if (sub === "bio") {
+        const bio = interaction.options.getString("text", true);
+        await client.application.edit({ description: bio });
+        await interaction.editReply("Bot bio (About Me) updated.");
+      } else if (sub === "status") {
+        const status = interaction.options.getString("state", true);
+        const text = interaction.options.getString("text");
+        const typeKey = interaction.options.getString("type") || "Listening";
+        const typeMap = {
+          Listening: ActivityType.Listening,
+          Playing: ActivityType.Playing,
+          Watching: ActivityType.Watching,
+          Competing: ActivityType.Competing
+        };
+        client.user.setPresence({
+          status,
+          activities: text ? [{ name: text, type: typeMap[typeKey] ?? ActivityType.Listening }] : []
+        });
+        await interaction.editReply(`Bot status updated to **${status}**${text ? ` (${typeKey} ${text})` : ""}.`);
+      }
+    } catch (error) {
+      console.error(`Bot ${sub} update failed:`, error);
+      await interaction.editReply(`Failed to update bot ${sub}: ${error.message}`);
+    }
+    return;
+  }
   if (command === "join") {
     const voiceChannel = interaction.member?.voice?.channel;
     if (!voiceChannel) return interaction.reply({ content: "Join a voice channel first.", flags: MessageFlags.Ephemeral });
@@ -607,6 +664,7 @@ client.on("guildCreate", async (guild) => {
 client.on("error", (error) => console.error("Discord client error:", error));
 client.once("clientReady", async () => {
   try {
+    await client.application.fetch();
     const fetched = await client.application.emojis.fetch();
     for (const emoji of fetched.values()) {
       appEmojis.set(emoji.name.toLowerCase(), emoji);
