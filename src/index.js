@@ -1,9 +1,7 @@
 import {
-  ActivityType,
   Client,
   GatewayIntentBits,
-  MessageFlags,
-  PermissionFlagsBits
+  MessageFlags
 } from "discord.js";
 import {
   AudioPlayerStatus,
@@ -460,77 +458,6 @@ client.on("interactionCreate", async (interaction) => {
   }
 
   const command = interaction.commandName;
-function canCustomizeBot(interaction) {
-  const owner = client.application?.owner;
-  const userId = interaction.user.id;
-  const isOwner = owner ? ("members" in owner ? owner.members.has(userId) : owner.id === userId) : false;
-  const isAdmin = interaction.memberPermissions?.has(PermissionFlagsBits.Administrator) ||
-    interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild);
-  return isOwner || Boolean(isAdmin);
-}
-
-// Expand :emoji_name: shortcodes into custom server/application emoji tags while keeping Unicode emojis intact.
-function resolveEmojisInText(text, guild) {
-  return text.replace(/:([a-zA-Z0-9_]{2,32}):/g, (match, name) => {
-    const key = name.toLowerCase();
-    const custom = guild?.emojis.cache.find((e) => e.name.toLowerCase() === key) || appEmojis.get(key);
-    return custom ? `<${custom.animated ? "a" : ""}:${custom.name}:${custom.id}>` : match;
-  });
-}
-
-  if (command === "bot") {
-    if (!canCustomizeBot(interaction)) {
-      return interaction.reply({ content: "You need **Manage Server** / **Administrator** permission (or be the bot owner) to customize the bot.", flags: MessageFlags.Ephemeral });
-    }
-    const sub = interaction.options.getSubcommand();
-    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-    try {
-      if (sub === "avatar" || sub === "banner") {
-        const attachment = interaction.options.getAttachment("file");
-        const url = interaction.options.getString("url");
-        const media = attachment?.url || url;
-        if (!media) {
-          await interaction.editReply("Provide an uploaded `file` or an image/GIF `url`.");
-          return;
-        }
-        if (sub === "avatar") {
-          await interaction.guild.members.editMe({ avatar: media });
-          await interaction.editReply("Bot DP (avatar) updated for **this server**.");
-        } else {
-          await interaction.guild.members.editMe({ banner: media });
-          await interaction.editReply("Bot background (banner) updated for **this server**.");
-        }
-      } else if (sub === "name") {
-        const name = interaction.options.getString("text", true);
-        await interaction.guild.members.editMe({ nick: name });
-        await interaction.editReply(`Bot name updated to **${name}** in **this server**.`);
-      } else if (sub === "bio") {
-        const rawBio = interaction.options.getString("text", true);
-        const bio = resolveEmojisInText(rawBio, interaction.guild);
-        await interaction.guild.members.editMe({ bio });
-        await interaction.editReply(`Bot bio updated for **this server**:\n${bio}`);
-      } else if (sub === "status") {
-        const status = interaction.options.getString("state", true);
-        const text = interaction.options.getString("text");
-        const typeKey = interaction.options.getString("type") || "Listening";
-        const typeMap = {
-          Listening: ActivityType.Listening,
-          Playing: ActivityType.Playing,
-          Watching: ActivityType.Watching,
-          Competing: ActivityType.Competing
-        };
-        client.user.setPresence({
-          status,
-          activities: text ? [{ name: text, type: typeMap[typeKey] ?? ActivityType.Listening }] : []
-        });
-        await interaction.editReply(`Bot status updated to **${status}**${text ? ` (${typeKey} ${text})` : ""}.`);
-      }
-    } catch (error) {
-      console.error(`Bot ${sub} update failed:`, error);
-      await interaction.editReply(`Failed to update bot ${sub}: ${error.message}`);
-    }
-    return;
-  }
   if (command === "join") {
     const voiceChannel = interaction.member?.voice?.channel;
     if (!voiceChannel) return interaction.reply({ content: "Join a voice channel first.", flags: MessageFlags.Ephemeral });
@@ -676,13 +603,6 @@ client.on("guildCreate", async (guild) => {
 
 client.on("error", (error) => console.error("Discord client error:", error));
 client.once("clientReady", async () => {
-  try {
-    if (client.user.username !== "! Kenzo.exe") {
-      await client.user.setUsername("! Kenzo.exe");
-    }
-  } catch (error) {
-    console.warn("Could not set permanent bot username:", error.message);
-  }
   try {
     await client.application.fetch();
     const fetched = await client.application.emojis.fetch();
