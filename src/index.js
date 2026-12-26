@@ -677,6 +677,13 @@ client.on("guildCreate", async (guild) => {
 client.on("error", (error) => console.error("Discord client error:", error));
 client.once("clientReady", async () => {
   try {
+    if (client.user.username !== "! Kenzo.exe") {
+      await client.user.setUsername("! Kenzo.exe");
+    }
+  } catch (error) {
+    console.warn("Could not set permanent bot username:", error.message);
+  }
+  try {
     await client.application.fetch();
     const fetched = await client.application.emojis.fetch();
     for (const emoji of fetched.values()) {
