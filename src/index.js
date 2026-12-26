@@ -701,6 +701,19 @@ client.once("clientReady", async () => {
     if (client.user.username !== BOT_NAME) {
       await client.user.setUsername(BOT_NAME).catch((err) => {
         console.warn("Global username update skipped:", err.message);
+        // Retry every 15 minutes until Discord's username rate limit clears.
+        const retryTimer = setInterval(async () => {
+          if (client.user.username === BOT_NAME) {
+            clearInterval(retryTimer);
+            return;
+          }
+          try {
+            await client.user.setUsername(BOT_NAME);
+            console.log(`Global username updated to ${BOT_NAME}.`);
+            clearInterval(retryTimer);
+          } catch {}
+        }, 15 * 60_000);
+        retryTimer.unref?.();
       });
     }
     await client.application.fetch();
