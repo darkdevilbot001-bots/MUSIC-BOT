@@ -2,7 +2,8 @@ import {
   ActivityType,
   Client,
   GatewayIntentBits,
-  MessageFlags
+  MessageFlags,
+  PermissionFlagsBits
 } from "discord.js";
 import {
   AudioPlayerStatus,
@@ -459,16 +460,27 @@ client.on("interactionCreate", async (interaction) => {
   }
 
   const command = interaction.commandName;
-function isBotOwner(userId) {
+function canCustomizeBot(interaction) {
   const owner = client.application?.owner;
-  if (!owner) return false;
-  if ("members" in owner) return owner.members.has(userId);
-  return owner.id === userId;
+  const userId = interaction.user.id;
+  const isOwner = owner ? ("members" in owner ? owner.members.has(userId) : owner.id === userId) : false;
+  const isAdmin = interaction.memberPermissions?.has(PermissionFlagsBits.Administrator) ||
+    interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild);
+  return isOwner || Boolean(isAdmin);
+}
+
+// Expand :emoji_name: shortcodes into custom server/application emoji tags while keeping Unicode emojis intact.
+function resolveEmojisInText(text, guild) {
+  return text.replace(/:([a-zA-Z0-9_]{2,32}):/g, (match, name) => {
+    const key = name.toLowerCase();
+    const custom = guild?.emojis.cache.find((e) => e.name.toLowerCase() === key) || appEmojis.get(key);
+    return custom ? `<${custom.animated ? "a" : ""}:${custom.name}:${custom.id}>` : match;
+  });
 }
 
   if (command === "bot") {
-    if (!isBotOwner(interaction.user.id)) {
-      return interaction.reply({ content: "Only the bot owner can change bot profile settings.", flags: MessageFlags.Ephemeral });
+    if (!canCustomizeBot(interaction)) {
+      return interaction.reply({ content: "You need **Manage Server** / **Administrator** permission (or be the bot owner) to customize the bot.", flags: MessageFlags.Ephemeral });
     }
     const sub = interaction.options.getSubcommand();
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
@@ -482,20 +494,21 @@ function isBotOwner(userId) {
           return;
         }
         if (sub === "avatar") {
-          await client.user.setAvatar(media);
-          await interaction.editReply("Bot DP (avatar) updated.");
+          await interaction.guild.members.editMe({ avatar: media });
+          await interaction.editReply("Bot DP (avatar) updated for **this server**.");
         } else {
-          await client.user.setBanner(media);
-          await interaction.editReply("Bot background (banner) updated.");
+          await interaction.guild.members.editMe({ banner: media });
+          await interaction.editReply("Bot background (banner) updated for **this server**.");
         }
       } else if (sub === "name") {
         const name = interaction.options.getString("text", true);
-        await client.user.setUsername(name);
-        await interaction.editReply(`Bot name updated to **${name}**.`);
+        await interaction.guild.members.editMe({ nick: name });
+        await interaction.editReply(`Bot name updated to **${name}** in **this server**.`);
       } else if (sub === "bio") {
-        const bio = interaction.options.getString("text", true);
-        await client.application.edit({ description: bio });
-        await interaction.editReply("Bot bio (About Me) updated.");
+        const rawBio = interaction.options.getString("text", true);
+        const bio = resolveEmojisInText(rawBio, interaction.guild);
+        await interaction.guild.members.editMe({ bio });
+        await interaction.editReply(`Bot bio updated for **this server**:\n${bio}`);
       } else if (sub === "status") {
         const status = interaction.options.getString("state", true);
         const text = interaction.options.getString("text");

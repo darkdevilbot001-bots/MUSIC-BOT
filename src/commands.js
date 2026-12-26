@@ -1,4 +1,4 @@
-import { PermissionFlagsBits, SlashCommandBuilder } from "discord.js";
+import { SlashCommandBuilder } from "discord.js";
 
 export const commands = [
   new SlashCommandBuilder()
@@ -26,33 +26,32 @@ export const commands = [
   new SlashCommandBuilder().setName("autoplay").setDescription("Toggle automatic queue continuation"),
   new SlashCommandBuilder()
     .setName("bot")
-    .setDescription("Customize the bot profile (owner only)")
-    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .setDescription("Customize the bot profile in this server only")
     .addSubcommand((sub) =>
       sub
         .setName("avatar")
-        .setDescription("Change bot DP (image or GIF)")
+        .setDescription("Change bot DP in this server (image or GIF)")
         .addAttachmentOption((opt) => opt.setName("file").setDescription("Upload an image or GIF"))
         .addStringOption((opt) => opt.setName("url").setDescription("Direct image or GIF URL"))
     )
     .addSubcommand((sub) =>
       sub
         .setName("banner")
-        .setDescription("Change bot profile background/banner (image or GIF)")
+        .setDescription("Change bot background/banner in this server (image or GIF)")
         .addAttachmentOption((opt) => opt.setName("file").setDescription("Upload an image or GIF"))
         .addStringOption((opt) => opt.setName("url").setDescription("Direct image or GIF URL"))
     )
     .addSubcommand((sub) =>
       sub
         .setName("name")
-        .setDescription("Change bot username")
-        .addStringOption((opt) => opt.setName("text").setDescription("New bot name (2-32 chars)").setMinLength(2).setMaxLength(32).setRequired(true))
+        .setDescription("Change bot nickname in this server")
+        .addStringOption((opt) => opt.setName("text").setDescription("New bot name in this server (1-32 chars)").setMinLength(1).setMaxLength(32).setRequired(true))
     )
     .addSubcommand((sub) =>
       sub
         .setName("bio")
-        .setDescription("Change bot About Me / bio")
-        .addStringOption((opt) => opt.setName("text").setDescription("New bot bio (max 400 chars)").setMaxLength(400).setRequired(true))
+        .setDescription("Change bot bio in this server (supports emojis)")
+        .addStringOption((opt) => opt.setName("text").setDescription("New bio with text & emojis (max 190 chars)").setMaxLength(190).setRequired(true))
     )
     .addSubcommand((sub) =>
       sub
