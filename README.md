@@ -1,37 +1,50 @@
-# Open-Source Discord Direct-Voice Music Player
+# YouTube Discord Music Bot
 
-This build uses Discord.js, `@discordjs/voice`, yt-dlp, and bundled FFmpeg for YouTube-only playback. It has no Lavalink, SoundCloud, or Jamendo integration.
+A music-only Discord bot based on the YouTube playback implementation in `D4c`. It supports YouTube links and song-title searches, with yt-dlp, Cobalt, Piped, and play-dl stream resolution fallbacks. SoundCloud and unrelated bot features are not included.
 
 ## Requirements
 
 - Node.js 20 or newer
-- Internet access for source resolution
-- A Discord application/bot
+- A Discord application and bot
+- YouTube cookies when YouTube restricts requests from the hosting provider
 
-## Setup
+## Run locally
 
-1. Create an application in the Discord Developer Portal.
-2. Create a bot and copy its token.
-3. Invite it with `bot` and `applications.commands`, plus View Channels, Send Messages, Embed Links, Connect, and Speak.
-4. Copy `.env.example` to `.env` and set `DISCORD_TOKEN` and `DISCORD_CLIENT_ID`.
-5. Run `npm install`.
-6. Run `npm run deploy`.
-7. Run `npm start`.
+1. Create a bot in the Discord Developer Portal and invite it with the `bot` and `applications.commands` scopes.
+2. Grant the bot View Channel, Send Messages, Connect, and Speak permissions.
+3. Copy `.env.example` to `.env` and set `DISCORD_TOKEN` and `DISCORD_CLIENT_ID`.
+4. Run `npm install`, then `npm start`.
 
-The bot uses a platform-matched yt-dlp binary from `bin/` when available, or downloads it on first YouTube playback (to the system temp directory), and uses `ffmpeg-static`. On Render, set `YOUTUBE_COOKIES_B64` to the base64-encoded, unexpired Netscape cookie file if YouTube requires authentication. Cookie rows must have seven tab-separated fields. Keep cookies private and rotate them if exposed.
+Slash commands are synced to the bot's current servers on startup. If it is not in a server yet, commands are registered globally and may take time to appear. `npm run deploy` can also be used to register them.
+
+## Render environment
+
+Set these environment variables in the Render service:
+
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `DISCORD_TOKEN` | Yes | Bot token |
+| `DISCORD_CLIENT_ID` | Yes | Discord application ID |
+| `DISCORD_GUILD_ID` | No | Guild ID for `npm run deploy` test deployments |
+| `YOUTUBE_COOKIES_B64` | Recommended | Base64-encoded, current Netscape cookie export |
+| `YOUTUBE_COOKIES_FILE` | No | Path to a mounted Netscape cookie file |
+| `AUTOPLAY` | No | Set to `true` to continue with related YouTube tracks |
+| `YTDLP_PATH` | No | Override the yt-dlp executable path |
+
+The cookie export must use tab-separated Netscape rows with seven fields and at least one unexpired cookie. To create the base64 value in PowerShell:
+
+```powershell
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("cookies.txt"))
+```
+
+Do not paste cookies or bot tokens into source files, logs, or chat. Keep `.env` and cookie files private. Rotate credentials that have been exposed.
 
 ## Commands
 
-- `/play query:<name or URL>`
-- `/pause`
-- `/resume`
-- `/skip`
-- `/stop`
-- `/queue`
-- `/nowplaying`
+- `/play query:<YouTube URL or song name>`
+- `/join`, `/leave`
+- `/pause`, `/resume`, `/skip`, `/stop`
+- `/volume`, `/loop`, `/queue`, `/nowplaying`
+- `/shuffle`, `/autoplay`
 
-Set `DISCORD_GUILD_ID` for immediate guild-command testing. Leave it empty for global commands, which can take time to appear.
-
-## Source limitations
-
-YouTube extraction can fail due to regions, authentication, provider changes, unavailable tracks, or terms. Direct playback should be used only for content you are authorized to access or distribute.
+YouTube may block extraction because of authentication, region restrictions, provider changes, or unavailable content. Use only content you are authorized to access.

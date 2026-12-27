@@ -11,7 +11,5 @@ export function validateConfig() {
 export const config = {
   token: process.env.DISCORD_TOKEN,
   clientId: process.env.DISCORD_CLIENT_ID,
-  guildId: process.env.DISCORD_GUILD_ID || null,
-  youtubeCookies: process.env.YOUTUBE_COOKIES || null,
-  youtubeCookiesB64: process.env.YOUTUBE_COOKIES_B64 || null
+  guildId: process.env.DISCORD_GUILD_ID || null
 };
