@@ -1,51 +1,34 @@
 # Music-only Discord bot
 
-A Discord bot controlled entirely with slash commands. It plays direct HTTPS audio streams from hosts you own or are authorized to use. It does not search, download, or extract tracks from YouTube or SoundCloud, and it has no website or dashboard.
+This is a standalone slash-command bot using the existing D4C music player from `cdmontop430-eng/wisp`. It has no dashboard, webpage, message-content intent, or non-music bot features.
 
-## Commands
+## Slash commands
 
-- `/play url` — play a direct audio URL on an allowed host
+- `/play query` — search for a song or provide a YouTube/SoundCloud URL; autocomplete offers search results
 - `/join` — join your current voice channel
-- `/pause` and `/resume` — control playback
-- `/skip` and `/stop` — skip or stop playback
-- `/queue` and `/remove position` — inspect and edit the queue
+- `/pause`, `/resume`, `/skip`, `/stop` — control playback
+- `/queue` — show the current song and upcoming tracks
 - `/loop enabled` and `/volume level` — adjust playback
+- `/autoplay mood` — start continuous music for a mood or search phrase
 - `/leave` — disconnect and clear the queue
 
-The URL must return an audio stream with an `audio/*` `Content-Type`. Only hosts listed in `AUDIO_ALLOWED_HOSTS` are accepted. Use only content you own or are licensed to stream.
+The player uses the existing `play-dl` and `yt-dlp` playback/fallback logic. Playback availability can vary by provider and hosting network; check the worker logs if a source is unavailable.
 
 ## Discord setup
 
-1. Create an application and bot in the [Discord Developer Portal](https://discord.com/developers/applications).
-2. Copy the bot token and keep it private.
-3. Invite the bot with the `bot` and `applications.commands` scopes. Give it **View Channel**, **Connect**, and **Speak** permissions in the server.
-4. No privileged Gateway intents are required.
+1. Create a bot in the [Discord Developer Portal](https://discord.com/developers/applications).
+2. Invite it with the `bot` and `applications.commands` scopes and **View Channel**, **Connect**, and **Speak** permissions.
+3. No privileged Gateway intents are needed.
 
-For local development, copy `.env.example` to `.env`, set `DISCORD_TOKEN`, and replace `AUDIO_ALLOWED_HOSTS` with the exact hostname(s) serving your authorized audio, comma-separated. Then run:
+## Render setup
 
-```sh
-npm ci
-npm start
-```
+Use a **Background Worker**. This bot connects to Discord's Gateway and does not need a website or `PORT`.
 
-Slash commands register automatically at startup. Global commands can take a while to appear throughout Discord.
+1. Connect this repository's `main` branch in Render.
+2. Set **Build Command** to `npm ci` and **Start Command** to `npm start`.
+3. Add `DISCORD_TOKEN` in the Render Environment settings.
+4. Deploy and check the worker logs for `slash commands registered`.
 
-## Deploy on Render
+`YOUTUBE_COOKIES` and `YTDLP_PATH` are optional. Only configure cookies you are authorized to use, as a private Render environment variable or secret file; never commit cookies or tokens. The player downloads a Linux `yt-dlp` binary at runtime if one is not already present. Queue state resets when Render restarts the worker.
 
-Use a **Background Worker**, not a Web Service or Static Site. This bot connects to Discord's Gateway and does not serve HTTP, need a webpage, or require a `PORT`.
-
-1. Push this repository's `main` branch to GitHub.
-2. In Render, choose **New → Background Worker** and connect this repository.
-3. Set **Build Command** to `npm ci` and **Start Command** to `npm start`.
-4. Add these environment variables in the worker's **Environment** settings:
-   - `DISCORD_TOKEN` — the bot token from Discord
-   - `AUDIO_ALLOWED_HOSTS` — exact authorized audio hostnames, comma-separated
-5. Choose an always-on worker plan, deploy, and check the logs for `slash commands registered`.
-
-Do not put `.env`, bot tokens, or private audio credentials in Git. Render's available worker plans and pricing can change; check the plan shown in your account before deploying.
-
-## Notes
-
-- The queue is in memory and resets when the worker restarts.
-- Audio must be directly streamable over HTTPS; redirects and non-audio responses are rejected.
-- If playback fails, verify the host allowlist, audio `Content-Type`, URL accessibility, and the bot's voice-channel permissions.
+For local development, copy `.env.example` to `.env`, set `DISCORD_TOKEN`, then run `npm ci` and `npm start`.

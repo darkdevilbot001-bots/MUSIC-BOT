@@ -2,11 +2,11 @@
   "name": "music-only-discord-bot",
   "version": "1.0.0",
   "private": true,
-  "description": "A slash-command Discord music bot for audio streams you are authorized to play.",
+  "description": "Music-only Discord bot using the existing D4C music player and slash commands.",
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
-    "check": "node --check src/index.js && node --check src/musicPlayer.js && node --check src/commands/music.js",
+    "check": "node --check src/index.js && node --check src/musicPlayer.js",
     "test": "node --test"
   },
   "engines": {
@@ -17,6 +17,8 @@
     "discord.js": "^14.26.3",
     "dotenv": "^17.4.2",
     "libsodium-wrappers": "^0.8.4",
-    "opusscript": "^0.0.8"
+    "opusscript": "^0.0.8",
+    "play-dl": "^1.9.7",
+    "yt-dlp-wrap": "^2.3.12"
   }
 }
