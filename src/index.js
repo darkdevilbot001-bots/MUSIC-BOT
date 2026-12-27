@@ -36,7 +36,7 @@ if (process.env.PORT) {
 
 const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates]
-]);
+});
 
 const players = new Map();
 const formatTime = (seconds = 0) => {
