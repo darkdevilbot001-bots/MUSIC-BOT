@@ -1,0 +1,188 @@
+const media = require('./media');
+
+function trackView(track) {
+  if (!track?.info) return null;
+  const info = track.info;
+  const requester = track.userData?.requesterName
+    || track.requester?.username
+    || track.requester?.tag
+    || 'Autoplay';
+  return {
+    title: info.title || 'Unknown title',
+    url: info.uri || '',
+    duration: info.isStream ? 0 : Number(info.duration) / 1000,
+    thumbnail: info.artworkUrl || null,
+    artist: info.author || 'Unknown',
+    requester
+  };
+}
+
+class GuildPlayer {
+  constructor(guildId, manager, {
+    onUpdate = () => {},
+    onError = () => {},
+    canAutoplay = () => true
+  } = {}) {
+    this.guildId = guildId;
+    this.manager = manager;
+    this.onUpdate = onUpdate;
+    this.onError = onError;
+    this.canAutoplay = canAutoplay;
+    this.lavalinkPlayer = null;
+    this._currentTrack = null;
+    this._currentView = null;
+    this.textChannel = null;
+    this.panel = null;
+    this.autoplay = true;
+    this.history = [];
+    this._loop = false;
+    this._volume = 100;
+    this.stopped = false;
+    this.gif = null;
+    this.gifSong = null;
+    this.panelJob = Promise.resolve();
+  }
+
+  get queue() {
+    return this.lavalinkPlayer?.queue.tracks.map(trackView).filter(Boolean) || [];
+  }
+
+  get current() {
+    const track = this.lavalinkPlayer?.queue.current || null;
+    if (track !== this._currentTrack) {
+      this._currentTrack = track;
+      this._currentView = trackView(track);
+    }
+    return this._currentView;
+  }
+
+  get voiceChannelId() {
+    return this.lavalinkPlayer?.voiceChannelId || null;
+  }
+
+  get connected() {
+    return Boolean(this.lavalinkPlayer?.connected && this.voiceChannelId);
+  }
+
+  get loop() {
+    return this._loop;
+  }
+
+  set loop(enabled) {
+    this._loop = Boolean(enabled);
+    if (this.lavalinkPlayer) {
+      this.lavalinkPlayer.setRepeatMode(this._loop ? 'track' : 'off')
+        .catch(err => console.warn(`[player:${this.guildId}] Could not update repeat mode:`, err.message));
+    }
+  }
+
+  async connect(channel, textChannelId) {
+    if (!this.lavalinkPlayer) {
+      this.lavalinkPlayer = this.manager.createPlayer({
+        guildId: this.guildId,
+        voiceChannelId: channel.id,
+        textChannelId,
+        volume: this._volume,
+        selfDeaf: true,
+        selfMute: false
+      });
+      await this.lavalinkPlayer.connect();
+      if (this._loop) await this.lavalinkPlayer.setRepeatMode('track');
+    } else if (this.voiceChannelId !== channel.id) {
+      await this.lavalinkPlayer.changeVoiceState({ voiceChannelId: channel.id });
+    } else if (!this.lavalinkPlayer.connected) {
+      await this.lavalinkPlayer.connect();
+    }
+    if (textChannelId) this.lavalinkPlayer.textChannelId = textChannelId;
+    this.onUpdate(this);
+  }
+
+  async enqueue(track) {
+    if (!this.lavalinkPlayer) throw new Error('Join a voice channel before requesting a song.');
+    this.stopped = false;
+    await this.lavalinkPlayer.queue.add(track);
+    if (!this.lavalinkPlayer.playing && !this.lavalinkPlayer.paused) {
+      await this.lavalinkPlayer.play();
+    }
+    this.onUpdate(this);
+  }
+
+  onTrackStart(track) {
+    const view = trackView(track);
+    if (view) {
+      this.history = [...this.history.slice(-49), { title: view.title, url: view.url }];
+      console.log(`[stream:${this.guildId}] Playing: ${view.title}`);
+    }
+    this.onUpdate(this);
+  }
+
+  onTrackEnd() {
+    this.onUpdate(this);
+  }
+
+  onTrackError(track, payload) {
+    const view = trackView(track);
+    const message = payload?.exception?.message || payload?.message || 'The Lavalink node could not play this track.';
+    if (view) this.onError(this, view, new Error(message));
+    console.error(`[stream:${this.guildId}] Lavalink track error:`, message);
+    this.onUpdate(this);
+  }
+
+  async onQueueEnd(track) {
+    this.onUpdate(this);
+    if (this.stopped || !this.autoplay || !this.canAutoplay(this)) return;
+    const seed = track || this.lavalinkPlayer?.queue.previous[0];
+    if (!seed) return;
+
+    try {
+      const next = await media.getRelated(seed, this.history, this.lavalinkPlayer);
+      if (!next || this.stopped || !this.autoplay || !this.canAutoplay(this)
+        || this.lavalinkPlayer.queue.current || this.lavalinkPlayer.queue.tracks.length) return;
+      next.userData = { ...next.userData, requesterName: 'Autoplay' };
+      await this.enqueue(next);
+    } catch (err) {
+      console.warn(`[autoplay:${this.guildId}]`, err.message);
+    }
+  }
+
+  async pause() {
+    if (!this.lavalinkPlayer?.playing || this.lavalinkPlayer.paused) return false;
+    await this.lavalinkPlayer.pause();
+    return true;
+  }
+
+  async resume() {
+    if (!this.lavalinkPlayer?.paused) return false;
+    await this.lavalinkPlayer.resume();
+    return true;
+  }
+
+  async skip() {
+    if (!this.lavalinkPlayer?.queue.current) return false;
+    await this.lavalinkPlayer.skip(0, false);
+    return true;
+  }
+
+  async stop() {
+    this.stopped = true;
+    if (this.lavalinkPlayer) await this.lavalinkPlayer.stopPlaying(true, false);
+    this.onUpdate(this);
+  }
+
+  async destroy() {
+    this.stopped = true;
+    if (this.lavalinkPlayer) {
+      await this.lavalinkPlayer.destroy('Leaving voice channel');
+      this.lavalinkPlayer = null;
+    }
+    this.onUpdate(this);
+  }
+
+  async setVolume(percent) {
+    this._volume = Math.max(0, Math.min(100, percent));
+    if (this.lavalinkPlayer) await this.lavalinkPlayer.setVolume(this._volume);
+    return this._volume;
+  }
+}
+
+module.exports = { GuildPlayer };

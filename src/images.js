@@ -2,9 +2,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { Routes } = require('discord.js');
-const { ROOT } = require('./tools');
 const { DATA_DIR } = require('./store');
 
+const ROOT = path.join(__dirname, '..');
 const BUILTIN = path.join(ROOT, 'assets', 'gifs');
 const custom = guildId => path.join(DATA_DIR, 'gifs', guildId);
 const list = dir => {

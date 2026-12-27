@@ -1,0 +1,40 @@
+const { LavalinkManager } = require('lavalink-client');
+
+function getNodeConfig(env = process.env) {
+  const host = env.LAVALINK_HOST?.trim();
+  const authorization = env.LAVALINK_PASSWORD?.trim();
+  const port = Number(env.LAVALINK_PORT || 2333);
+
+  if (!host || !authorization) {
+    throw new Error('Set LAVALINK_HOST and LAVALINK_PASSWORD to your Lavalink node credentials.');
+  }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('LAVALINK_PORT must be a valid port number.');
+  }
+
+  return {
+    id: env.LAVALINK_NODE_ID?.trim() || 'main',
+    host,
+    port,
+    authorization,
+    secure: String(env.LAVALINK_SECURE).toLowerCase() === 'true'
+  };
+}
+
+function createLavalinkManager(client, env = process.env) {
+  return new LavalinkManager({
+    nodes: [getNodeConfig(env)],
+    client: { username: 'Music Bot' },
+    sendToShard: (guildId, payload) => client.guilds.cache.get(guildId)?.shard?.send(payload),
+    autoSkip: true,
+    autoSkipOnResolveError: true,
+    catchLifeCycleRejections: true,
+    playerOptions: {
+      defaultSearchPlatform: 'ytsearch',
+      useUnresolvedData: true,
+      onDisconnect: { autoReconnect: true, destroyPlayer: false }
+    }
+  });
+}
+
+module.exports = { getNodeConfig, createLavalinkManager };

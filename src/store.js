@@ -1,7 +1,7 @@
 // Per-server settings, saved in data/settings.json so they survive restarts.
 const fs = require('node:fs');
 const path = require('node:path');
-const { ROOT } = require('./tools');
+const ROOT = path.join(__dirname, '..');
 
 const DATA_DIR = path.join(ROOT, 'data');
 const FILE = path.join(DATA_DIR, 'settings.json');

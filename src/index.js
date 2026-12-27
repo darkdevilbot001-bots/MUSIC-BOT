@@ -4,11 +4,10 @@ const {
   PermissionFlagsBits, EmbedBuilder, ButtonBuilder, ButtonStyle, ActionRowBuilder,
   AttachmentBuilder, REST, Routes
 } = require('discord.js');
-const { generateDependencyReport } = require('@discordjs/voice');
-const tools = require('./tools');
 const media = require('./media');
 const { createHealthServer } = require('./healthServer');
-const { GuildPlayer } = require('./player');
+const { createLavalinkManager } = require('./lavalink');
+const { GuildPlayer } = require('./lavalinkPlayer');
 const commands = require('./commands');
 const store = require('./store');
 const images = require('./images');
@@ -105,7 +104,7 @@ function updatePanel(player) {
 
 function getPlayer(guildId) {
   if (!players.has(guildId)) {
-    const player = new GuildPlayer(guildId, {
+    const player = new GuildPlayer(guildId, client.lavalink, {
       onUpdate: updatePanel,
       onError: (p, track, err) => {
         p.textChannel?.send({
@@ -115,7 +114,7 @@ function getPlayer(guildId) {
       },
       // Autoplay stops when no person is left in the voice channel.
       canAutoplay: p => {
-        const channelId = p.connection?.joinConfig.channelId;
+        const channelId = p.voiceChannelId;
         return Boolean(channelId) && Boolean(client.guilds.cache.get(p.guildId)?.voiceStates.cache
           .some(v => v.channelId === channelId && v.id !== client.user.id && !v.member?.user.bot));
       }
@@ -127,16 +126,16 @@ function getPlayer(guildId) {
 }
 
 // Shared by slash commands and buttons. Returns the reply text.
-function control(player, action) {
-  if (action === 'pause') return player.pause() ? 'Paused.' : 'Nothing is playing.';
-  if (action === 'resume') return player.resume() ? 'Resumed.' : 'Nothing is paused.';
-  if (action === 'skip') return player.skip() ? 'Skipped.' : 'Nothing to skip.';
+async function control(player, action) {
+  if (action === 'pause') return await player.pause() ? 'Paused.' : 'Nothing is playing.';
+  if (action === 'resume') return await player.resume() ? 'Resumed.' : 'Nothing is paused.';
+  if (action === 'skip') return await player.skip() ? 'Skipped.' : 'Nothing to skip.';
   if (action === 'loop') {
     player.loop = !player.loop;
     return `Loop is ${player.loop ? 'ON' : 'OFF'}.`;
   }
   if (action === 'stop') {
-    player.stop();
+    await player.stop();
     updatePanel(player);
     return 'Stopped and cleared the queue.';
   }
@@ -164,6 +163,9 @@ async function run(ctx) {
   if (ADMIN.has(name) && !ctx.member.permissions.has(PermissionFlagsBits.ManageGuild)) {
     return ctx.reply('You need the Manage Server permission for that.');
   }
+  if (['play', 'join', '247'].includes(name) && !client.lavalink.useable) {
+    return ctx.reply('The music node is offline. Check the Lavalink host settings, then try again.');
+  }
   const player = getPlayer(guildId);
   const prefix = store.get(guildId).prefix || DEFAULT_PREFIX;
   switch (name) {
@@ -175,17 +177,17 @@ async function run(ctx) {
       const voice = voiceFor(ctx);
       if (!ctx.query) return ctx.reply('Type a song name or link.');
       await ctx.defer();
-      // Search and join at the same time instead of one after the other.
-      const [track] = await Promise.all([media.getTrack(ctx.query, ctx.user.tag), player.connect(voice)]);
+      await player.connect(voice, ctx.channel.id);
       player.textChannel = ctx.channel;
+      const track = await media.getTrack(ctx.query, ctx.user, player.lavalinkPlayer);
       const waiting = Boolean(player.current);
-      player.enqueue(track);    // loading errors are reported through onError
-      return ctx.reply(`${waiting ? 'Queued' : 'Loading'}: **${clean(track.title)}**`, true);
+      await player.enqueue(track);
+      return ctx.reply(`${waiting ? 'Queued' : 'Loading'}: **${clean(track.info.title)}**`, true);
     }
     case 'join': {
       const voice = voiceFor(ctx);
       await ctx.defer();
-      await player.connect(voice);
+      await player.connect(voice, ctx.channel.id);
       if (store.get(guildId).stay) store.set(guildId, { stay: voice.id });
       return ctx.reply(`Joined **${voice.name}**.`, true);
     }
@@ -196,23 +198,19 @@ async function run(ctx) {
       }
       const voice = voiceFor(ctx);
       await ctx.defer();
-      await player.connect(voice);
+      await player.connect(voice, ctx.channel.id);
       store.set(guildId, { stay: voice.id });
       return ctx.reply(`24/7 mode is ON in **${voice.name}**.`, true);
     }
     case 'leave': {
       store.set(guildId, { stay: null });
-      player.stop();
-      player.connection?.destroy();
-      player.connection = null;
+      await player.destroy();
       updatePanel(player);
       return ctx.reply('Left the voice channel. 24/7 is OFF.');
     }
     case 'autoplay':
       player.autoplay = !player.autoplay;
       store.set(guildId, { autoplay: player.autoplay });
-      if (player.autoplay) player.prepareNext();
-      else player.dropPrepared();
       return ctx.reply(`Autoplay is ${player.autoplay ? 'ON' : 'OFF'}.`);
     case 'setprefix': {
       const value = ctx.query;
@@ -246,7 +244,7 @@ async function run(ctx) {
     case 'volume': {
       const percent = Number(ctx.query);
       if (!ctx.query || !Number.isInteger(percent) || percent < 0 || percent > 100) return ctx.reply('Volume must be a number from 0 to 100.');
-      return ctx.reply(`Volume: ${player.setVolume(percent)}%`);
+      return ctx.reply(`Volume: ${await player.setVolume(percent)}%`);
     }
     case 'queue': {
       const upcoming = player.queue.slice(0, 15).map((t, n) => `${n + 1}. **${clean(t.title)}**`).join('\n') || 'Queue empty.';
@@ -256,7 +254,7 @@ async function run(ctx) {
     case 'nowplaying':
       return ctx.send(playerMessage(player, player.current ? 'Now playing' : 'Nothing playing'));
     case 'pause': case 'resume': case 'skip': case 'stop': case 'loop':
-      return ctx.reply(control(player, name));
+      return ctx.reply(await control(player, name));
   }
 }
 
@@ -296,7 +294,7 @@ async function onMessage(message) {
   if (!link) return;
   const voice = message.member?.voice?.channel;
   if (!voice) return;
-  const busy = players.get(message.guildId)?.connection?.joinConfig.channelId;
+  const busy = players.get(message.guildId)?.voiceChannelId;
   if (busy && busy !== voice.id) return;    // do not pull the bot away from other listeners
   return runMessage(message, 'play', link);
 }
@@ -323,7 +321,7 @@ async function onInteraction(interaction) {
   if (!interaction.inGuild() || !(interaction.isChatInputCommand() || interaction.isButton())) return;
   try {
     if (interaction.isButton()) {
-      const content = control(getPlayer(interaction.guildId), interaction.customId.replace('m_', ''));
+      const content = await control(getPlayer(interaction.guildId), interaction.customId.replace('m_', ''));
       await interaction.reply({ flags: PRIVATE, content });
     } else {
       await run(slashContext(interaction));
@@ -340,10 +338,11 @@ async function onInteraction(interaction) {
 async function keepConnected() {
   for (const guildId of store.ids()) {
     const channelId = store.get(guildId).stay;
-    if (!channelId || getPlayer(guildId).connection || !client.guilds.cache.has(guildId)) continue;
+    const player = getPlayer(guildId);
+    if (!channelId || player.connected || !client.guilds.cache.has(guildId)) continue;
     try {
       const channel = await client.channels.fetch(channelId);
-      await getPlayer(guildId).connect(channel);
+      await player.connect(channel, player.textChannel?.id);
     } catch (err) {
       console.warn(`[247:${guildId}] Could not rejoin: ${err.message}`);
     }
@@ -363,6 +362,26 @@ async function createClient() {
   const intents = [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates, GatewayIntentBits.GuildMessages];
   if (canRead) intents.push(GatewayIntentBits.MessageContent);
   client = new Client({ intents });
+  client.lavalink = createLavalinkManager(client);
+  client.on('raw', data => {
+    client.lavalink.sendRawData(data).catch(err => console.warn('[lavalink] Could not forward Discord voice data:', err.message));
+  });
+  client.lavalink.nodeManager.on('connect', node => {
+    console.log(`[lavalink] Connected to node "${node.id}".`);
+    keepConnected().catch(err => console.warn('[247]', err.message));
+  });
+  client.lavalink.nodeManager.on('error', (node, err) => {
+    console.error(`[lavalink:${node.id}] Node error:`, err.message);
+  });
+  client.lavalink.on('trackStart', (lavaPlayer, track) => players.get(lavaPlayer.guildId)?.onTrackStart(track));
+  client.lavalink.on('trackEnd', (lavaPlayer) => players.get(lavaPlayer.guildId)?.onTrackEnd());
+  client.lavalink.on('trackError', (lavaPlayer, track, payload) => {
+    players.get(lavaPlayer.guildId)?.onTrackError(track, payload);
+  });
+  client.lavalink.on('queueEnd', (lavaPlayer, track) => {
+    players.get(lavaPlayer.guildId)?.onQueueEnd(track)
+      .catch(err => console.warn(`[autoplay:${lavaPlayer.guildId}]`, err.message));
+  });
   client.on(Events.InteractionCreate, onInteraction);
   client.on(Events.MessageCreate, onMessage);
   client.once(Events.ClientReady, onReady);
@@ -371,8 +390,15 @@ async function createClient() {
 
 async function onReady() {
   console.log(`✅ Logged in as ${client.user.tag}`);
-  console.log('[voice] Dependency report:\n' + generateDependencyReport());
   client.user.setPresence({ status: PresenceUpdateStatus.DoNotDisturb, activities: [{ name: 'Ultra Premium Music', type: ActivityType.Listening }] });
+  try {
+    await client.lavalink.init(client.user);
+  } catch (err) {
+    console.error('[lavalink] Could not initialize the audio node:', err.message);
+  }
+  if (!client.lavalink.useable) {
+    console.error('[lavalink] No audio node is available. Check LAVALINK_HOST, LAVALINK_PORT, LAVALINK_PASSWORD and LAVALINK_SECURE.');
+  }
   try {
     await client.application.commands.set(commands);
     console.log('[startup] Slash commands registered globally.');
@@ -388,20 +414,12 @@ process.on('unhandledRejection', err => console.error('[process] Unhandled rejec
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.once(sig, () => {
     healthServer.close();
-    for (const player of players.values()) {
-      player.stop();
-      player.connection?.destroy();
-    }
-    Promise.resolve(client?.destroy()).finally(() => process.exit(0));
+    Promise.allSettled([...players.values()].map(player => player.destroy()))
+      .finally(() => Promise.resolve(client?.destroy()).finally(() => process.exit(0)));
   });
 }
 
 (async () => {
-  tools.clearTmp();
-  media.tools.ffmpeg = tools.resolveFfmpeg();
-  media.tools.ytdlp = await tools.ensureYtDlp();
-  console.log(`[startup] FFmpeg: ${media.tools.ffmpeg}`);
-  setInterval(() => tools.ensureYtDlp().catch(err => console.warn('[setup]', err.message)), 86_400_000).unref();
   await createClient();
   await client.login(TOKEN);
 })().catch(err => {
