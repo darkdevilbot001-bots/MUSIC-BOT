@@ -28,6 +28,10 @@ async function spotifySearch(link) {
 }
 
 async function search(query, requester, player) {
+  if (player.node && !player.node.connected) {
+    throw new Error('The Lavalink node is disconnected. Wait for it to reconnect, then try again.');
+  }
+
   if (typeof query === 'string') {
     const result = await player.search(query, requester, true);
     if (!result.tracks?.length) throw new Error('No matching song found. Try a different title or link.');
@@ -42,11 +46,21 @@ async function search(query, requester, player) {
       if (result.tracks?.length) return result;
       failures.push(`${source} found no matches`);
     } catch (err) {
+      const message = String(err?.message || err);
+      if (err?.name === 'AbortError' || err?.name === 'TimeoutError'
+        || /no nodes are available|aborted due to timeout|timed out/i.test(message)) {
+        throw new Error(/no nodes are available/i.test(message)
+          ? 'The Lavalink node is disconnected. Wait for it to reconnect, then try again.'
+          : 'Lavalink search timed out. The node may be waking up or overloaded; try again shortly.');
+      }
       failures.push(`${source}: ${err.message}`);
       console.warn(`[search] ${source} search failed; trying the next source: ${err.message}`);
     }
   }
-  throw new Error(`No matching song found. ${failures.join('; ')}`);
+  if (failures.every(failure => failure.endsWith('found no matches'))) {
+    throw new Error(`No matching song found. ${failures.join('; ')}`);
+  }
+  throw new Error(`Search failed on available sources: ${failures.join('; ')}`);
 }
 
 async function getTrack(query, requester, player) {

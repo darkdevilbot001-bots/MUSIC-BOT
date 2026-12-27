@@ -370,6 +370,12 @@ async function createClient() {
     console.log(`[lavalink] Connected to node "${node.id}".`);
     keepConnected().catch(err => console.warn('[247]', err.message));
   });
+  client.lavalink.nodeManager.on('disconnect', (node, reason) => {
+    console.warn(`[lavalink] Node "${node.id}" disconnected${reason?.code ? ` (code ${reason.code})` : ''}: ${reason?.reason || 'connection closed'}`);
+  });
+  client.lavalink.nodeManager.on('reconnecting', node => {
+    console.warn(`[lavalink] Reconnecting to node "${node.id}".`);
+  });
   client.lavalink.nodeManager.on('error', (node, err) => {
     console.error(`[lavalink:${node.id}] Node error:`, err.message);
   });

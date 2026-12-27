@@ -17,7 +17,11 @@ function getNodeConfig(env = process.env) {
     host,
     port,
     authorization,
-    secure: String(env.LAVALINK_SECURE).toLowerCase() === 'true'
+    secure: String(env.LAVALINK_SECURE).toLowerCase() === 'true',
+    retryAmount: 30,
+    retryDelay: 5_000,
+    retryTimespan: 180_000,
+    requestSignalTimeoutMS: 30_000
   };
 }
 

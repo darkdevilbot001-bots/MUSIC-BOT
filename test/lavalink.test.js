@@ -14,7 +14,11 @@ test('Lavalink node configuration reads host, password, port and TLS settings', 
     host: 'audio.example.net',
     port: 2443,
     authorization: 'secret',
-    secure: true
+    secure: true,
+    retryAmount: 30,
+    retryDelay: 5000,
+    retryTimespan: 180000,
+    requestSignalTimeoutMS: 30000
   });
 });
 

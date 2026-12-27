@@ -73,6 +73,7 @@ History** for player controls and uploads. Type `/help` for the command list.
 | --- | --- |
 | `Set LAVALINK_HOST and LAVALINK_PASSWORD` | Add node connection details to the bot host's environment. |
 | `No audio node is available` | Verify host, port, password, TLS setting, and that Lavalink is running. |
+| `Lavalink search timed out` / `Lavalink node is disconnected` | Check the Lavalink Render service logs and wait for it to reconnect. Free services can sleep or restart. |
 | `Could not connect to the voice channel` / no audio | Check Discord Connect/Speak permissions, Lavalink logs, and bot-to-node network access. |
 | Lavalink reports YouTube 403/429 | The provider may be blocking or rate-limiting the Lavalink host's IP. Cookies do not guarantee a fix. |
 

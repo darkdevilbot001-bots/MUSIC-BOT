@@ -86,3 +86,37 @@ test('YouTube playback fallback searches SoundCloud and preserves requester attr
   assert.equal(fallback.info.title, 'SoundCloud alternative');
   assert.equal(fallback.userData.requesterName, 'Music fan');
 });
+
+test('node timeouts are reported as availability errors instead of missing songs', async () => {
+  const calls = [];
+  const player = {
+    node: { connected: true },
+    async search(query) {
+      calls.push(query.source);
+      if (query.source === 'scsearch') return { tracks: [] };
+      const err = new Error('The operation was aborted due to timeout');
+      err.name = 'TimeoutError';
+      throw err;
+    }
+  };
+
+  await assert.rejects(
+    media.getTrack('unique timeout query 2026', { username: 'tester' }, player),
+    /Lavalink search timed out/
+  );
+  assert.deepEqual(calls, ['scsearch', 'ytsearch']);
+});
+
+test('search does not query a disconnected Lavalink node', async () => {
+  let searched = false;
+  const player = {
+    node: { connected: false },
+    async search() { searched = true; return { tracks: [] }; }
+  };
+
+  await assert.rejects(
+    media.getTrack('unique offline query 2026', { username: 'tester' }, player),
+    /Lavalink node is disconnected/
+  );
+  assert.equal(searched, false);
+});
