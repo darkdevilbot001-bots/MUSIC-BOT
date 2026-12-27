@@ -320,10 +320,8 @@ function cleanSongTitle(title) {
 }
 
 async function searchPublicTracks(query, limit = 5) {
-  const clientId = process.env.JAMENDO_CLIENT_ID;
-  if (!clientId) return [];
-  const { searchJamendo } = await import('./jamendo.js');
-  return searchJamendo(query, clientId, limit);
+  const { searchInternetArchive } = await import('./internetArchive.js');
+  return searchInternetArchive(query, limit);
 }
 
 function requestAudioResponse(url, redirects = 3) {
@@ -389,7 +387,7 @@ async function playNext(guildId) {
       }
     };
 
-    if (track.provider === 'jamendo') {
+    if (track.provider === 'internetArchive') {
       const probe = await demuxProbe(await requestAudioResponse(track.streamUrl));
       stream = probe.stream;
       type = probe.type;
@@ -464,19 +462,19 @@ async function playNext(guildId) {
                 type = probe.type;
                 Object.assign(track, publicTrack);
                 queue.current = track;
-                console.log(`[music:${guildId}] Using Jamendo fallback: ${track.title}`);
+                console.log(`[music:${guildId}] Using Internet Archive fallback: ${track.title}`);
                 break;
               } catch {
-                lastError = new Error('Jamendo stream could not be opened');
+                lastError = new Error('Internet Archive stream could not be opened');
               }
             }
           } catch {
-            lastError = new Error('Jamendo fallback search failed');
+            lastError = new Error('Internet Archive fallback search failed');
           }
         }
       }
       if (!stream) {
-        throw lastError || new Error('No YouTube or Jamendo audio stream could be resolved');
+        throw lastError || new Error('No YouTube or Internet Archive audio stream could be resolved');
       }
     }
 
@@ -586,17 +584,15 @@ async function addTrack(context, url) {
         const publicTracks = await searchPublicTracks(url, 1);
         const best = publicTracks[0];
         if (!best) {
-          return process.env.JAMENDO_CLIENT_ID
-            ? `Could not find a YouTube or Jamendo track matching: **${url}**.`
-            : 'YouTube search found no result. Set JAMENDO_CLIENT_ID in Render to enable the public music fallback.';
+          return `Could not find a YouTube or licensed Internet Archive track matching: **${url}**.`;
         }
         title = best.title;
         thumbnail = best.thumbnail;
         finalUrl = best.url;
         streamUrl = best.streamUrl;
         provider = best.provider;
-      } catch (jamendoError) {
-        console.error(`[music] Jamendo search fallback failed: ${jamendoError.message}`);
+      } catch (archiveError) {
+        console.error(`[music] Internet Archive fallback search failed: ${archiveError.message}`);
         return `Could not search YouTube or the public music fallback for: **${url}**.`;
       }
     }
