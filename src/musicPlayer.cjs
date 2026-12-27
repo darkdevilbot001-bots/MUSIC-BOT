@@ -1,3 +1,5 @@
+require('dotenv').config();
+
 const { AudioPlayerStatus, NoSubscriberBehavior, VoiceConnectionStatus, createAudioPlayer, createAudioResource, demuxProbe, entersState, joinVoiceChannel } = require('@discordjs/voice');
 const play = require('play-dl');
 const path = require('node:path');
@@ -317,6 +319,13 @@ function cleanSongTitle(title) {
   return clean || 'music';
 }
 
+async function searchPublicTracks(query, limit = 5) {
+  const clientId = process.env.JAMENDO_CLIENT_ID;
+  if (!clientId) return [];
+  const { searchJamendo } = await import('./jamendo.js');
+  return searchJamendo(query, clientId, limit);
+}
+
 function requestAudioResponse(url, redirects = 3) {
   let parsed;
   try {
@@ -380,65 +389,94 @@ async function playNext(guildId) {
       }
     };
 
-    try {
-      const cobaltUrl = await getStreamViaCobalt(track.url);
-      if (cobaltUrl) await tryDirectUrl(cobaltUrl);
-    } catch (error) {
-      lastError = error;
-    }
-
-    if (!stream) {
+    if (track.provider === 'jamendo') {
+      const probe = await demuxProbe(await requestAudioResponse(track.streamUrl));
+      stream = probe.stream;
+      type = probe.type;
+    } else {
       try {
-        await ensureYtDlp();
-        const cookiePath = ensureCookiesFile();
-        const playerClients = [
-          'android_vr', 'tv', 'ios', 'web_embedded',
-          'android_music', 'tv_embedded', 'web_safari', 'mweb'
-        ];
-
-        for (const playerClient of playerClients) {
-          const args = [
-            track.url,
-            '--no-playlist',
-            '-f', 'ba/b',
-            '--get-url',
-            '--no-warnings',
-            '--socket-timeout', '15',
-            '--extractor-args', `youtube:player_client=${playerClient}`
-          ];
-          if (cookiePath) args.push('--cookies', cookiePath);
-          try {
-            const output = await ytdlp.execPromise(args);
-            const candidate = output.trim().split(/\s+/)[0];
-            if (candidate && await tryDirectUrl(candidate)) break;
-          } catch {
-            lastError = new Error(`yt-dlp player client ${playerClient} failed`);
-          }
-        }
+        const cobaltUrl = await getStreamViaCobalt(track.url);
+        if (cobaltUrl) await tryDirectUrl(cobaltUrl);
       } catch (error) {
         lastError = error;
       }
-    }
 
-    if (!stream) {
-      const videoIdMatch = track.url.match(/(?:v=|\/shorts\/|\/embed\/|youtu\.be\/)([\w-]{11})/);
-      if (videoIdMatch) {
+      if (!stream) {
         try {
-          const pipedData = await getPipedAudioStream(videoIdMatch[1]);
-          stream = pipedData.stream;
-          type = pipedData.type;
+          await ensureYtDlp();
+          const cookiePath = ensureCookiesFile();
+          const playerClients = [
+            'android_vr', 'tv', 'ios', 'web_embedded',
+            'android_music', 'tv_embedded', 'web_safari', 'mweb'
+          ];
+
+          for (const playerClient of playerClients) {
+            const args = [
+              track.url,
+              '--no-playlist',
+              '-f', 'ba/b',
+              '--get-url',
+              '--no-warnings',
+              '--socket-timeout', '15',
+              '--extractor-args', `youtube:player_client=${playerClient}`
+            ];
+            if (cookiePath) args.push('--cookies', cookiePath);
+            try {
+              const output = await ytdlp.execPromise(args);
+              const candidate = output.trim().split(/\s+/)[0];
+              if (candidate && await tryDirectUrl(candidate)) break;
+            } catch {
+              lastError = new Error(`yt-dlp player client ${playerClient} failed`);
+            }
+          }
         } catch (error) {
           lastError = error;
         }
       }
+
       if (!stream) {
-        try {
-          const playStream = await play.stream(track.url);
-          stream = playStream.stream;
-          type = playStream.type;
-        } catch (error) {
-          throw lastError || error || new Error('No YouTube audio stream could be resolved');
+        const videoIdMatch = track.url.match(/(?:v=|\/shorts\/|\/embed\/|youtu\.be\/)([\w-]{11})/);
+        if (videoIdMatch) {
+          try {
+            const pipedData = await getPipedAudioStream(videoIdMatch[1]);
+            stream = pipedData.stream;
+            type = pipedData.type;
+          } catch (error) {
+            lastError = error;
+          }
         }
+        if (!stream) {
+          try {
+            const playStream = await play.stream(track.url);
+            stream = playStream.stream;
+            type = playStream.type;
+          } catch (error) {
+            lastError = lastError || error;
+          }
+        }
+        if (!stream && track.title && track.title !== 'YouTube Track') {
+          try {
+            const publicTracks = await searchPublicTracks(cleanSongTitle(track.title), 5);
+            for (const publicTrack of publicTracks) {
+              try {
+                const probe = await demuxProbe(await requestAudioResponse(publicTrack.streamUrl));
+                stream = probe.stream;
+                type = probe.type;
+                Object.assign(track, publicTrack);
+                queue.current = track;
+                console.log(`[music:${guildId}] Using Jamendo fallback: ${track.title}`);
+                break;
+              } catch {
+                lastError = new Error('Jamendo stream could not be opened');
+              }
+            }
+          } catch {
+            lastError = new Error('Jamendo fallback search failed');
+          }
+        }
+      }
+      if (!stream) {
+        throw lastError || new Error('No YouTube or Jamendo audio stream could be resolved');
       }
     }
 
@@ -448,7 +486,7 @@ async function playNext(guildId) {
     queue.playing = true;
   } catch (error) {
     const errorMsg = error?.message || (typeof error === 'string' ? error : (error?.statusMessage || String(error))) || 'Unknown audio extraction error';
-    console.error(`[music:${guildId}] YouTube playback failed:`, errorMsg);
+    console.error(`[music:${guildId}] Playback failed:`, errorMsg);
     queue.lastError = errorMsg;
     queue.current = null;
     await playNext(guildId);
@@ -504,6 +542,8 @@ async function addTrack(context, url) {
   let title = url;
   let thumbnail = null;
   let finalUrl = cleanUrl;
+  let provider = 'youtube';
+  let streamUrl = null;
 
   if (cleanUrl) {
     title = 'YouTube Track';
@@ -542,7 +582,23 @@ async function addTrack(context, url) {
       finalUrl = normalizeYouTubeUrl(best.url);
       if (!finalUrl) throw new Error('Search result did not contain a valid YouTube URL');
     } catch {
-      return `Could not find a YouTube video matching: **${url}**.`;
+      try {
+        const publicTracks = await searchPublicTracks(url, 1);
+        const best = publicTracks[0];
+        if (!best) {
+          return process.env.JAMENDO_CLIENT_ID
+            ? `Could not find a YouTube or Jamendo track matching: **${url}**.`
+            : 'YouTube search found no result. Set JAMENDO_CLIENT_ID in Render to enable the public music fallback.';
+        }
+        title = best.title;
+        thumbnail = best.thumbnail;
+        finalUrl = best.url;
+        streamUrl = best.streamUrl;
+        provider = best.provider;
+      } catch (jamendoError) {
+        console.error(`[music] Jamendo search fallback failed: ${jamendoError.message}`);
+        return `Could not search YouTube or the public music fallback for: **${url}**.`;
+      }
     }
   }
 
@@ -580,10 +636,10 @@ async function addTrack(context, url) {
     throw new Error(`Voice connection failed. ${reason}`);
   }
   queue.connection.subscribe(queue.player);
-  queue.tracks.push({ title, url: finalUrl, thumbnail });
+  queue.tracks.push({ title, url: finalUrl, thumbnail, provider, streamUrl });
   if (!queue.playing) {
     await playNext(guild.id);
-    if (!queue.playing) return `Could not play that URL. ${queue.lastError || 'Check that the YouTube video is public and playable.'}`;
+    if (!queue.playing) return `Could not play that track. ${queue.lastError || 'Check the URL or public music provider configuration.'}`;
   }
   return `Queued: **${title}**`;
 }
