@@ -251,7 +251,7 @@ async function resolvePlaylist(url) {
   const data = await res.json();
   const tracks = (data.tracks || []).filter((t) => t?.media?.transcodings?.length && !t.snipped);
   if (!tracks.length) throw new Error("No tracks found in SoundCloud playlist");
-  return tracks.map((track) => {
+  return tracks.map(async (track) => {
     const usable = (track.media?.transcodings || []).filter(
       (x) => x?.url && !String(x.format?.protocol || "").includes("encrypted")
     );
