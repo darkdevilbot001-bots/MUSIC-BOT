@@ -1,5 +1,6 @@
 node_modules/
+bin/
 .env
 cookies.txt
-tools/
-npm-debug.log*
+
+data/

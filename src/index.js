@@ -1,259 +1,400 @@
 require('dotenv').config();
-
 const {
-  Client,
-  EmbedBuilder,
-  Events,
-  GatewayIntentBits,
-  MessageFlags,
-  SlashCommandBuilder,
+  Client, GatewayIntentBits, ActivityType, PresenceUpdateStatus, Events, MessageFlags,
+  PermissionFlagsBits, EmbedBuilder, ButtonBuilder, ButtonStyle, ActionRowBuilder,
+  AttachmentBuilder, REST, Routes
 } = require('discord.js');
-const { createHealthServer } = require('./healthServer');
-const music = require('./musicPlayer');
+const { generateDependencyReport } = require('@discordjs/voice');
+const tools = require('./tools');
+const media = require('./media');
+const { GuildPlayer } = require('./player');
+const commands = require('./commands');
+const store = require('./store');
+const images = require('./images');
 
-const commands = [
-  new SlashCommandBuilder()
-    .setName('play')
-    .setDescription('Play or search for music')
-    .addStringOption((option) =>
-      option
-        .setName('query')
-        .setDescription('Song name or YouTube/SoundCloud URL')
-        .setRequired(true)
-        .setMaxLength(100)
-        .setAutocomplete(true),
-    ),
-  new SlashCommandBuilder().setName('join').setDescription('Join your voice channel'),
-  new SlashCommandBuilder().setName('pause').setDescription('Pause playback'),
-  new SlashCommandBuilder().setName('resume').setDescription('Resume playback'),
-  new SlashCommandBuilder().setName('skip').setDescription('Skip the current track'),
-  new SlashCommandBuilder().setName('stop').setDescription('Stop playback and clear the queue'),
-  new SlashCommandBuilder().setName('queue').setDescription('Show the current track and queue'),
-  new SlashCommandBuilder()
-    .setName('loop')
-    .setDescription('Turn current-track looping on or off')
-    .addBooleanOption((option) =>
-      option.setName('enabled').setDescription('Whether to loop the current track').setRequired(true),
-    ),
-  new SlashCommandBuilder()
-    .setName('volume')
-    .setDescription('Set playback volume')
-    .addIntegerOption((option) =>
-      option
-        .setName('level')
-        .setDescription('Volume from 0 to 200 percent')
-        .setRequired(true)
-        .setMinValue(0)
-        .setMaxValue(200),
-    ),
-  new SlashCommandBuilder()
-    .setName('autoplay')
-    .setDescription('Start continuous music for a mood or search phrase')
-    .addStringOption((option) =>
-      option.setName('mood').setDescription('Mood or search phrase').setRequired(true).setMaxLength(100),
-    ),
-  new SlashCommandBuilder().setName('leave').setDescription('Leave voice and clear the queue'),
-];
+const TOKEN = process.env.DISCORD_TOKEN?.trim();
+const GUILD_ID = process.env.GUILD_ID?.trim();
+const DEFAULT_PREFIX = process.env.PREFIX?.trim() || '!';
+const AUTO_LINK = String(process.env.AUTO_LINK).toLowerCase() !== 'false';
+const MUSIC_LINK = /https?:\/\/(?:(?:www|m|music)\.)?(?:youtube\.com\/(?:watch\?|shorts\/|live\/)|youtu\.be\/|soundcloud\.com\/|on\.soundcloud\.com\/|open\.spotify\.com\/(?:intl-[a-z-]+\/)?track\/)[^\s<>|]+/i;
+const PRIVATE = MessageFlags.Ephemeral;
 
-function queueEmbed(guildId) {
-  const state = music.status(guildId);
-  const current = state?.current;
-  const upcoming = state?.tracks ?? [];
-  const queueLines = upcoming.slice(0, 8).map((track, index) =>
-    `**${index + 1}.** [${track.title}](${track.url})`,
+const [major, minor] = process.versions.node.split('.').map(Number);
+if (major < 22 || (major === 22 && minor < 12)) {
+  console.error(`Node.js 22.12 or newer is required (you have ${process.versions.node}). Change the Docker image in Pterodactyl > Startup.`);
+  process.exit(1);
+}
+if (!TOKEN || TOKEN.startsWith('YOUR_')) {
+  console.error('Missing DISCORD_TOKEN. Add it in Pterodactyl > Startup, or in a .env file.');
+  process.exit(1);
+}
+
+let client;   // created at startup, once we know which intents are allowed
+const players = new Map();
+
+function formatDuration(sec) {
+  if (!Number.isFinite(Number(sec)) || Number(sec) <= 0) return 'Live / Unknown';
+  sec = Math.floor(Number(sec));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
+}
+
+// Square brackets in a title would break the link.
+const clean = text => String(text).replace(/\[/g, '(').replace(/\]/g, ')').slice(0, 200);
+
+function embed(song, status, gifName) {
+  const body = song
+    ? `[${clean(song.title)}](${song.url})\n\n**Artist:** ${song.artist || 'Unknown'}\n**Duration:** ${formatDuration(song.duration)}\n**Requested by:** ${song.requester}`
+    : 'Use /play to start music.';
+  const e = new EmbedBuilder().setColor(0x8B5CF6).setTitle('✦ ULTRA MUSIC PLAYER')
+    .setDescription(`**${status || (song ? 'Now playing' : 'Queue finished')}**\n${body}`)
+    .setFooter({ text: 'Crystal Audio • Smooth Streaming • Premium Player' }).setTimestamp();
+  if (song?.thumbnail) e.setThumbnail(song.thumbnail);
+  if (gifName) e.setImage(`attachment://${gifName}`);
+  return e;
+}
+
+function buttons() {
+  const button = (id, label, style) => new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style);
+  return new ActionRowBuilder().addComponents(
+    button('m_pause', 'Pause', ButtonStyle.Secondary),
+    button('m_resume', 'Resume', ButtonStyle.Success),
+    button('m_skip', 'Skip', ButtonStyle.Primary),
+    button('m_loop', 'Loop', ButtonStyle.Secondary),
+    button('m_stop', 'Stop', ButtonStyle.Danger)
   );
+}
 
-  const embed = new EmbedBuilder()
-    .setColor(state?.paused ? 0xf59e0b : current ? 0xe11d48 : 0x5865f2)
-    .setTitle('Music player')
-    .setDescription(
-      current
-        ? `**${state.paused ? 'Paused' : 'Now playing'}**\n[${current.title}](${current.url})`
-        : 'Nothing is playing.',
-    )
-    .addFields(
-      { name: 'Up next', value: queueLines.length ? queueLines.join('\n') : 'The queue is empty.' },
-      {
-        name: 'Player',
-        value: `Volume **${state?.volume ?? 100}%** · Loop **${state?.loop ? 'On' : 'Off'}** · ${upcoming.length} queued`,
+// A new GIF for every new song.
+function playerMessage(player, status, canAttach = true) {
+  if (player.gifSong !== player.current || !player.gif) {
+    player.gifSong = player.current;
+    player.gif = images.pickGif(player.guildId, player.gif);
+  }
+  const name = canAttach && player.gif ? 'player.gif' : null;
+  return {
+    embeds: [embed(player.current, status, name)],
+    components: [buttons()],
+    files: name ? [new AttachmentBuilder(player.gif, { name })] : []
+  };
+}
+
+// Creates or edits the player message. Updates run one at a time to avoid duplicates.
+function updatePanel(player) {
+  player.panelJob = (player.panelJob || Promise.resolve()).then(async () => {
+    const channel = player.textChannel;
+    if (!channel) return;
+    const canAttach = channel.permissionsFor?.(client.user)?.has(PermissionFlagsBits.AttachFiles) ?? true;
+    const payload = playerMessage(player, undefined, canAttach);
+    if (player.panel?.channelId === channel.id) {
+      try { await player.panel.edit({ ...payload, attachments: [] }); return; } catch { player.panel = null; }
+    }
+    player.panel = await channel.send(payload);
+  }).catch(err => console.warn('[panel] Could not update the player message:', err.message));
+  return player.panelJob;
+}
+
+function getPlayer(guildId) {
+  if (!players.has(guildId)) {
+    const player = new GuildPlayer(guildId, {
+      onUpdate: updatePanel,
+      onError: (p, track, err) => {
+        p.textChannel?.send({
+          content: `⚠️ Couldn't play **${clean(track.title)}**: ${err.message}`,
+          allowedMentions: { parse: [] }
+        }).catch(() => {});
       },
-    );
-
-  if (current?.thumbnail) embed.setThumbnail(current.thumbnail);
-  return embed;
+      // Autoplay stops when no person is left in the voice channel.
+      canAutoplay: p => {
+        const channelId = p.connection?.joinConfig.channelId;
+        return Boolean(channelId) && Boolean(client.guilds.cache.get(p.guildId)?.voiceStates.cache
+          .some(v => v.channelId === channelId && v.id !== client.user.id && !v.member?.user.bot));
+      }
+    });
+    player.autoplay = store.get(guildId).autoplay !== false;
+    players.set(guildId, player);
+  }
+  return players.get(guildId);
 }
 
-async function handleAutocomplete(interaction) {
-  const query = interaction.options.getFocused().trim();
-  if (!query) {
-    await interaction.respond([]);
-    return;
+// Shared by slash commands and buttons. Returns the reply text.
+function control(player, action) {
+  if (action === 'pause') return player.pause() ? 'Paused.' : 'Nothing is playing.';
+  if (action === 'resume') return player.resume() ? 'Resumed.' : 'Nothing is paused.';
+  if (action === 'skip') return player.skip() ? 'Skipped.' : 'Nothing to skip.';
+  if (action === 'loop') {
+    player.loop = !player.loop;
+    return `Loop is ${player.loop ? 'ON' : 'OFF'}.`;
   }
-
-  try {
-    const results = await music.search(query);
-    const choices = (results || []).slice(0, 10).map((track) => {
-      const label = `${track.title} (${track.duration || 'Track'})`.slice(0, 100);
-      const value = track.url.length <= 100 ? track.url : track.title.slice(0, 100);
-      return { name: label, value };
-    });
-    await interaction.respond(choices);
-  } catch (error) {
-    console.error('[music] Slash-command autocomplete failed:', error);
-    await interaction.respond([]);
+  if (action === 'stop') {
+    player.stop();
+    updatePanel(player);
+    return 'Stopped and cleared the queue.';
   }
+  return 'Unknown action.';
 }
 
-async function handleCommand(interaction) {
-  if (!interaction.guildId) {
-    await interaction.reply({
-      content: 'Music commands are only available in a server.',
-      flags: MessageFlags.Ephemeral,
-    });
-    return;
+// Returns the member's voice channel, or throws a readable message.
+function voiceFor(ctx) {
+  const voice = ctx.member?.voice?.channel;
+  if (!voice) throw new Error('Join a voice channel first.');
+  const allowed = voice.permissionsFor(ctx.guild.members.me);
+  if (!allowed?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect, PermissionFlagsBits.Speak])) {
+    throw new Error('I need View Channel, Connect and Speak permissions in that voice channel.');
   }
+  return voice;
+}
 
-  const guildId = interaction.guildId;
-  switch (interaction.commandName) {
+const ADMIN = new Set(['247', 'leave', 'setprefix', 'serveravatar', 'serverbanner', 'resetprofile', 'addgif', 'cleargifs']);
+const HELP = ['play', 'pause', 'resume', 'skip', 'stop', 'queue', 'volume', 'nowplaying', 'loop', 'ping', 'join', 'leave',
+  '247', 'autoplay', 'setprefix', 'serveravatar', 'serverbanner', 'resetprofile', 'addgif', 'cleargifs'];
+
+// One handler for slash commands and prefix commands.
+async function run(ctx) {
+  const { name, guildId } = ctx;
+  if (ADMIN.has(name) && !ctx.member.permissions.has(PermissionFlagsBits.ManageGuild)) {
+    return ctx.reply('You need the Manage Server permission for that.');
+  }
+  const player = getPlayer(guildId);
+  const prefix = store.get(guildId).prefix || DEFAULT_PREFIX;
+  switch (name) {
+    case 'help':
+      return ctx.reply(`Slash or \`${prefix}\` commands: ${HELP.map(c => `\`${c}\``).join(' ')}`);
+    case 'ping':
+      return ctx.reply(`🏓 Pong! Gateway: ${client.ws.ping < 0 ? 'measuring' : `${Math.round(client.ws.ping)} ms`} • Response: ${Date.now() - ctx.createdTimestamp} ms`);
     case 'play': {
-      await interaction.deferReply();
-      const result = await music.addTrack(interaction, interaction.options.getString('query', true));
-      await interaction.editReply({ content: result, embeds: [queueEmbed(guildId)], allowedMentions: { parse: [] } });
-      return;
+      const voice = voiceFor(ctx);
+      if (!ctx.query) return ctx.reply('Type a song name or link.');
+      await ctx.defer();
+      // Search and join at the same time instead of one after the other.
+      const [track] = await Promise.all([media.getTrack(ctx.query, ctx.user.tag), player.connect(voice)]);
+      player.textChannel = ctx.channel;
+      const waiting = Boolean(player.current);
+      player.enqueue(track);    // loading errors are reported through onError
+      return ctx.reply(`${waiting ? 'Queued' : 'Loading'}: **${clean(track.title)}**`, true);
     }
     case 'join': {
-      const result = await music.connect(interaction);
-      await interaction.reply({ content: result, flags: MessageFlags.Ephemeral });
-      return;
+      const voice = voiceFor(ctx);
+      await ctx.defer();
+      await player.connect(voice);
+      if (store.get(guildId).stay) store.set(guildId, { stay: voice.id });
+      return ctx.reply(`Joined **${voice.name}**.`, true);
     }
-    case 'pause': {
-      const paused = music.pause(guildId);
-      await interaction.reply({
-        content: paused ? 'Playback paused.' : 'Nothing is playing.',
-        flags: MessageFlags.Ephemeral,
-      });
-      return;
-    }
-    case 'resume': {
-      const resumed = music.resume(guildId);
-      await interaction.reply({
-        content: resumed ? 'Playback resumed.' : 'Nothing is paused.',
-        flags: MessageFlags.Ephemeral,
-      });
-      return;
-    }
-    case 'skip': {
-      const skipped = music.skip(guildId);
-      await interaction.reply({
-        content: skipped ? 'Skipped the current track.' : 'There is nothing to skip.',
-        flags: MessageFlags.Ephemeral,
-      });
-      return;
-    }
-    case 'stop': {
-      const stopped = music.stop(guildId);
-      await interaction.reply({
-        content: stopped ? 'Playback stopped and the queue was cleared.' : 'Nothing is playing.',
-        flags: MessageFlags.Ephemeral,
-      });
-      return;
-    }
-    case 'queue': {
-      await interaction.reply({ embeds: [queueEmbed(guildId)], allowedMentions: { parse: [] } });
-      return;
-    }
-    case 'loop': {
-      const enabled = interaction.options.getBoolean('enabled', true);
-      music.setLoop(guildId, enabled);
-      await interaction.reply({
-        content: `Track loop ${enabled ? 'enabled' : 'disabled'}.`,
-        flags: MessageFlags.Ephemeral,
-      });
-      return;
-    }
-    case 'volume': {
-      const level = interaction.options.getInteger('level', true);
-      const volume = music.setVolume(guildId, level);
-      await interaction.reply({ content: `Volume set to ${volume}%.`, flags: MessageFlags.Ephemeral });
-      return;
-    }
-    case 'autoplay': {
-      await interaction.deferReply();
-      const result = await music.startMoodAutoplay(interaction, interaction.options.getString('mood', true));
-      await interaction.editReply({ content: result, allowedMentions: { parse: [] } });
-      return;
+    case '247': {
+      if (store.get(guildId).stay) {
+        store.set(guildId, { stay: null });
+        return ctx.reply('24/7 mode is OFF.');
+      }
+      const voice = voiceFor(ctx);
+      await ctx.defer();
+      await player.connect(voice);
+      store.set(guildId, { stay: voice.id });
+      return ctx.reply(`24/7 mode is ON in **${voice.name}**.`, true);
     }
     case 'leave': {
-      const left = music.leave(guildId);
-      await interaction.reply({
-        content: left ? 'Left voice and cleared the queue.' : 'The bot is not connected.',
-        flags: MessageFlags.Ephemeral,
-      });
-      return;
+      store.set(guildId, { stay: null });
+      player.stop();
+      player.connection?.destroy();
+      player.connection = null;
+      updatePanel(player);
+      return ctx.reply('Left the voice channel. 24/7 is OFF.');
     }
-    default:
-      return;
+    case 'autoplay':
+      player.autoplay = !player.autoplay;
+      store.set(guildId, { autoplay: player.autoplay });
+      if (player.autoplay) player.prepareNext();
+      else player.dropPrepared();
+      return ctx.reply(`Autoplay is ${player.autoplay ? 'ON' : 'OFF'}.`);
+    case 'setprefix': {
+      const value = ctx.query;
+      if (!value || value.length > 5 || /\s|`|@|^\//.test(value)) return ctx.reply('Use 1-5 characters: no spaces, @, backticks or leading /.');
+      store.set(guildId, { prefix: value });
+      return ctx.reply(`Prefix is now \`${value}\``);
+    }
+    case 'serveravatar':
+    case 'serverbanner': {
+      if (!ctx.attachment) return ctx.reply('Attach an image to the command.');
+      await ctx.defer();
+      const field = name === 'serveravatar' ? 'avatar' : 'banner';
+      await images.setServerImage(client, guildId, field, ctx.attachment);
+      return ctx.reply(`Server ${field} changed. The main profile is unchanged.`);
+    }
+    case 'resetprofile':
+      await ctx.defer();
+      await images.setServerImage(client, guildId, 'avatar', null);
+      await images.setServerImage(client, guildId, 'banner', null);
+      return ctx.reply('This server now shows the main avatar and banner.');
+    case 'addgif': {
+      await ctx.defer();
+      const count = await images.addGif(guildId, ctx.attachment);
+      player.gif = null;
+      return ctx.reply(`GIF added. This server has ${count}.`);
+    }
+    case 'cleargifs':
+      images.clearGifs(guildId);
+      player.gif = null;
+      return ctx.reply('Using the built-in GIFs again.');
+    case 'volume': {
+      const percent = Number(ctx.query);
+      if (!ctx.query || !Number.isInteger(percent) || percent < 0 || percent > 100) return ctx.reply('Volume must be a number from 0 to 100.');
+      return ctx.reply(`Volume: ${player.setVolume(percent)}%`);
+    }
+    case 'queue': {
+      const upcoming = player.queue.slice(0, 15).map((t, n) => `${n + 1}. **${clean(t.title)}**`).join('\n') || 'Queue empty.';
+      const now = player.current ? `Now playing: **${clean(player.current.title)}**\n\n` : '';
+      return ctx.send({ embeds: [new EmbedBuilder().setColor(0x8B5CF6).setTitle('✦ Music Queue').setDescription((now + upcoming).slice(0, 4000))] });
+    }
+    case 'nowplaying':
+      return ctx.send(playerMessage(player, player.current ? 'Now playing' : 'Nothing playing'));
+    case 'pause': case 'resume': case 'skip': case 'stop': case 'loop':
+      return ctx.reply(control(player, name));
   }
 }
 
-const token = process.env.DISCORD_TOKEN?.trim();
-if (!token) throw new Error('DISCORD_TOKEN is required.');
-
-const port = process.env.PORT === undefined ? 10000 : Number(process.env.PORT);
-if (!Number.isInteger(port) || port < 1 || port > 65535) {
-  throw new Error('PORT must be a valid TCP port from 1 to 65535.');
+function slashContext(i) {
+  const option = i.options.data[0];
+  const reply = (content, isPublic) => {
+    const payload = { content, allowedMentions: { parse: [] } };
+    if (i.deferred || i.replied) return i.editReply(payload);
+    return i.reply(isPublic ? payload : { ...payload, flags: PRIVATE });
+  };
+  return {
+    name: i.commandName, guildId: i.guildId, guild: i.guild, member: i.member, channel: i.channel, user: i.user,
+    createdTimestamp: i.createdTimestamp,
+    query: option && !option.attachment ? String(option.value).trim() : '',
+    attachment: i.options.data.find(o => o.attachment)?.attachment,
+    reply,
+    send: payload => i.reply(payload),
+    defer: () => i.deferReply()
+  };
 }
 
-const client = new Client({
-  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates],
-});
+const ALIASES = { p: 'play', np: 'nowplaying', q: 'queue', s: 'skip', vol: 'volume', dc: 'leave' };
 
-const server = createHealthServer(() => client.isReady());
-
-server.on('error', (error) => {
-  console.error('Health server failed:', error);
-  client.destroy();
-  process.exitCode = 1;
-});
-server.listen(port, '0.0.0.0', () => {
-  console.log(`Health endpoint listening on 0.0.0.0:${port}/healthz`);
-});
-
-client.once(Events.ClientReady, async (readyClient) => {
-  try {
-    await readyClient.application.commands.set(commands.map((command) => command.toJSON()));
-    console.log(`Music bot online as ${readyClient.user.tag}; slash commands registered.`);
-  } catch (error) {
-    console.error('Failed to register music slash commands:', error);
-    readyClient.destroy();
-    process.exitCode = 1;
+async function onMessage(message) {
+  if (!message.inGuild() || message.author.bot || !message.content) return;
+  const prefix = store.get(message.guildId).prefix || DEFAULT_PREFIX;
+  const mention = message.content.match(new RegExp(`^<@!?${client.user.id}>\\s*`));
+  const used = mention?.[0] || (message.content.startsWith(prefix) ? prefix : null);
+  if (used) {
+    const [word = '', ...rest] = message.content.slice(used.length).trim().split(/\s+/);
+    const name = ALIASES[word.toLowerCase()] || word.toLowerCase();
+    if (HELP.includes(name) || name === 'help') return runMessage(message, name, rest.join(' '));
+    if (!MUSIC_LINK.test(message.content)) return;
   }
-});
+  // A pasted song link plays with no command. <link>, ||link|| and `link` are ignored.
+  const link = AUTO_LINK && message.content.replace(/<[^>]*>|\|\|[^|]*\|\||`[^`]*`/g, ' ').match(MUSIC_LINK)?.[0];
+  if (!link) return;
+  const voice = message.member?.voice?.channel;
+  if (!voice) return;
+  const busy = players.get(message.guildId)?.connection?.joinConfig.channelId;
+  if (busy && busy !== voice.id) return;    // do not pull the bot away from other listeners
+  return runMessage(message, 'play', link);
+}
 
-client.on(Events.InteractionCreate, async (interaction) => {
+async function runMessage(message, name, query) {
+  const reply = content => message.reply({ content, allowedMentions: { parse: [] } });
   try {
-    if (interaction.isAutocomplete() && interaction.commandName === 'play') {
-      await handleAutocomplete(interaction);
-      return;
+    await run({
+      name, query, guildId: message.guildId, guild: message.guild, channel: message.channel, user: message.author,
+      member: message.member || await message.guild.members.fetch(message.author.id),
+      createdTimestamp: message.createdTimestamp,
+      attachment: message.attachments.first(),
+      reply,
+      send: payload => message.reply(payload),
+      defer: () => message.channel.sendTyping?.().catch(() => {})
+    });
+  } catch (err) {
+    console.error('[prefix] Failed:', err.message);
+    await reply(`Action failed: ${err.message}`.slice(0, 1900)).catch(() => {});
+  }
+}
+
+async function onInteraction(interaction) {
+  if (!interaction.inGuild() || !(interaction.isChatInputCommand() || interaction.isButton())) return;
+  try {
+    if (interaction.isButton()) {
+      const content = control(getPlayer(interaction.guildId), interaction.customId.replace('m_', ''));
+      await interaction.reply({ flags: PRIVATE, content });
+    } else {
+      await run(slashContext(interaction));
     }
-    if (interaction.isChatInputCommand()) await handleCommand(interaction);
-  } catch (error) {
-    console.error(`Music command ${interaction.commandName ?? 'unknown'} failed:`, error);
-    const response = {
-      content: `Music command failed: ${error.message}`,
-      flags: MessageFlags.Ephemeral,
-    };
-    if (interaction.deferred) {
-      await interaction.editReply({ content: response.content });
-    } else if (!interaction.replied) {
-      await interaction.reply(response);
+  } catch (err) {
+    console.error('[interaction] Failed:', err.message);
+    const content = `Action failed: ${err.message || 'unknown error'}`.slice(0, 1900);
+    if (interaction.deferred || interaction.replied) await interaction.editReply({ content }).catch(() => {});
+    else await interaction.reply({ flags: PRIVATE, content }).catch(() => {});
+  }
+}
+
+// Rejoins 24/7 channels after restarts, kicks or network drops.
+async function keepConnected() {
+  for (const guildId of store.ids()) {
+    const channelId = store.get(guildId).stay;
+    if (!channelId || getPlayer(guildId).connection || !client.guilds.cache.has(guildId)) continue;
+    try {
+      const channel = await client.channels.fetch(channelId);
+      await getPlayer(guildId).connect(channel);
+    } catch (err) {
+      console.warn(`[247:${guildId}] Could not rejoin: ${err.message}`);
     }
   }
-});
+}
 
-client.on(Events.Error, (error) => console.error('Discord client error:', error));
-client.login(token).catch((error) => {
-  console.error('Discord login failed:', error);
-  client.destroy();
-  process.exitCode = 1;
+async function createClient() {
+  // Reading message text needs a switch in the Developer Portal. Logging in without it would crash.
+  let canRead = false;
+  try {
+    const app = await new REST({ version: '10' }).setToken(TOKEN).get(Routes.currentApplication());
+    canRead = Boolean(app.flags & ((1 << 18) | (1 << 19)));
+  } catch (err) {
+    console.warn('[startup] Could not check intents:', err.message);
+  }
+  if (!canRead) console.warn('[startup] Message Content Intent is OFF: prefix commands only work by mentioning the bot.');
+  const intents = [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates, GatewayIntentBits.GuildMessages];
+  if (canRead) intents.push(GatewayIntentBits.MessageContent);
+  client = new Client({ intents });
+  client.on(Events.InteractionCreate, onInteraction);
+  client.on(Events.MessageCreate, onMessage);
+  client.once(Events.ClientReady, onReady);
+  client.on(Events.Error, err => console.error('[discord] Client error:', err.message));
+}
+
+async function onReady() {
+  console.log(`✅ Logged in as ${client.user.tag}`);
+  console.log('[voice] Dependency report:\n' + generateDependencyReport());
+  client.user.setPresence({ status: PresenceUpdateStatus.DoNotDisturb, activities: [{ name: 'Ultra Premium Music', type: ActivityType.Listening }] });
+  try {
+    await client.application.commands.set(commands, GUILD_ID || undefined);
+    console.log(`[startup] Slash commands registered ${GUILD_ID ? 'in your server' : 'globally'}.`);
+  } catch (err) {
+    console.error('[startup] Could not register slash commands. Check GUILD_ID and that the bot was invited with applications.commands:', err.message);
+  }
+  await keepConnected();
+  setInterval(() => keepConnected().catch(err => console.warn('[247]', err.message)), 30_000).unref();
+}
+
+process.on('unhandledRejection', err => console.error('[process] Unhandled rejection:', err?.stack || err));
+
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.once(sig, () => {
+    for (const player of players.values()) {
+      player.stop();
+      player.connection?.destroy();
+    }
+    Promise.resolve(client?.destroy()).finally(() => process.exit(0));
+  });
+}
+
+(async () => {
+  tools.clearTmp();
+  media.tools.ffmpeg = tools.resolveFfmpeg();
+  media.tools.ytdlp = await tools.ensureYtDlp();
+  console.log(`[startup] FFmpeg: ${media.tools.ffmpeg}`);
+  setInterval(() => tools.ensureYtDlp().catch(err => console.warn('[setup]', err.message)), 86_400_000).unref();
+  await createClient();
+  await client.login(TOKEN);
+})().catch(err => {
+  console.error('[startup] Failed:', err.message);
+  process.exit(1);
 });
