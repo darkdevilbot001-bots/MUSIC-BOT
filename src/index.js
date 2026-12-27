@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url";
 import ytDlpWrap from "yt-dlp-wrap";
 import { config, validateConfig } from "./config.js";
 import { commands } from "./commands.js";
+import { resolveSearchTrack } from "./searchTrack.js";
 
 validateConfig();
 const YTDlpWrap = ytDlpWrap.default;
@@ -284,6 +285,9 @@ async function resolveYouTube(query) {
   } catch (err) {
     throw new Error(`yt-dlp returned invalid JSON: ${err.message}`);
   }
+  if (!info.url) {
+    throw new Error("yt-dlp did not return a playable audio URL");
+  }
 
   return {
     title: info.title || "Unknown title",
@@ -319,28 +323,28 @@ async function resolveTrack(query) {
     }
   }
 
-  // Fast SoundCloud lookup for everything else.
   try {
-    const resolved = await resolveSoundCloud(query);
+    const resolveSoundCloudWithFallback = async (searchQuery) => {
+      try {
+        return await resolveSoundCloud(searchQuery);
+      } catch (err) {
+        console.warn("SoundCloud fast lookup missed:", err.message);
+        throw err;
+      }
+    };
+    const resolved = isUrl
+      ? await resolveSoundCloudWithFallback(query)
+      : await resolveSearchTrack(
+        query,
+        Boolean(youtubeCookieFile),
+        resolveYouTube,
+        resolveSoundCloudWithFallback
+      );
     trackCache.set(cacheKey, { track: resolved, expiresAt: Date.now() + 5 * 60_000 });
     return { ...resolved };
   } catch (err) {
-    console.warn("SoundCloud fast lookup missed:", err.message);
+    throw new Error(`No track found on SoundCloud or YouTube: ${err.message}`);
   }
-
-  // SoundCloud failed: if it's a search query and YouTube cookies are available, try YouTube search.
-  if (!isUrl && youtubeCookieFile) {
-    try {
-      const resolved = await resolveYouTube(`ytsearch1:${query}`);
-      trackCache.set(cacheKey, { track: resolved, expiresAt: Date.now() + 5 * 60_000 });
-      return { ...resolved };
-    } catch (err2) {
-      console.warn("YouTube fallback search also failed:", err2.message);
-    }
-  }
-
-  if (isUrl) throw new Error("No track found on SoundCloud");
-  throw new Error("No track found on SoundCloud");
 }
 
 function stopProgressTimer(state) {
@@ -478,6 +482,7 @@ async function createResource(track, seekSeconds = 0, volume = 100) {
     "-reconnect", "1",
     "-reconnect_streamed", "1",
     "-reconnect_delay_max", "5",
+    "-user_agent", "Mozilla/5.0",
     ...seekArgs,
     "-i", track.streamUrl,
     "-loglevel", "error",
