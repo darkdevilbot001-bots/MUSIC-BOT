@@ -55,7 +55,19 @@ if (process.platform !== "win32") {
   await chmod(ytDlpPath, 0o755);
 }
 const ytDlp = new YTDlpWrap.default(ytDlpPath);
-const ytDlpBaseArgs = ["--js-runtimes", `node:${process.execPath}`, "--no-playlist"];
+const cookiesPath = path.resolve("bin", "cookies.txt");
+const rawCookies = process.env.YOUTUBE_COOKIES_B64
+  ? Buffer.from(process.env.YOUTUBE_COOKIES_B64, "base64").toString("utf8")
+  : process.env.YOUTUBE_COOKIES;
+if (rawCookies?.trim()) {
+  await writeFile(cookiesPath, rawCookies.trim() + "\n", "utf8");
+  console.log("Loaded YouTube cookies for yt-dlp.");
+}
+const ytDlpBaseArgs = [
+  "--js-runtimes", `node:${process.execPath}`,
+  "--no-playlist",
+  ...(existsSync(cookiesPath) ? ["--cookies", cookiesPath] : [])
+];
 
 const players = new Map();
 const formatTime = (seconds = 0) => {
@@ -152,37 +164,47 @@ const controls = (state) => {
 
 const trackCache = new Map();
 
-// Resolve track metadata and direct audio stream URL in one yt-dlp call to minimize /play latency.
+// Resolve track metadata; fall back to SoundCloud search when YouTube blocks datacenter IPs without cookies.
 async function resolveTrack(query) {
   const cacheKey = query.trim().toLowerCase();
   const cached = trackCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return { ...cached.track };
   }
-  const input = /^https?:\/\//i.test(query) ? query : `ytsearch1:${query}`;
-  const stdout = await ytDlp.execPromise([
-    ...ytDlpBaseArgs,
-    "-f", "bestaudio/best",
-    "--no-warnings",
-    "--skip-download",
-    "--dump-single-json",
-    input
-  ]);
-  const data = JSON.parse(stdout);
-  const entries = data.entries || [data];
-  const track = entries.find((entry) => entry?.webpage_url || entry?.url);
-  if (!track) throw new Error("No track found");
-  const pageUrl = track.webpage_url || track.original_url || track.url;
-  const resolved = {
-    title: track.title || "Unknown title",
-    author: track.channel || track.uploader || "Unknown",
-    url: pageUrl,
-    streamUrl: track.url && track.url !== pageUrl ? track.url : null,
-    duration: track.duration || 0,
-    thumbnail: track.thumbnail || track.thumbnails?.at(-1)?.url
-  };
-  trackCache.set(cacheKey, { track: resolved, expiresAt: Date.now() + 5 * 60_000 });
-  return { ...resolved };
+  const isUrl = /^https?:\/\//i.test(query);
+  const candidates = isUrl ? [query] : [`ytsearch1:${query}`, `scsearch1:${query}`];
+  let lastError = null;
+
+  for (const input of candidates) {
+    try {
+      const stdout = await ytDlp.execPromise([
+        ...ytDlpBaseArgs,
+        "-f", "bestaudio/best",
+        "--no-warnings",
+        "--skip-download",
+        "--dump-single-json",
+        input
+      ]);
+      const data = JSON.parse(stdout);
+      const entries = data.entries || [data];
+      const track = entries.find((entry) => entry?.webpage_url || entry?.url);
+      if (!track) throw new Error("No track found");
+      const pageUrl = track.webpage_url || track.original_url || track.url;
+      const resolved = {
+        title: track.title || "Unknown title",
+        author: track.channel || track.uploader || "Unknown",
+        url: pageUrl,
+        streamUrl: track.url && track.url !== pageUrl ? track.url : null,
+        duration: track.duration || 0,
+        thumbnail: track.thumbnail || track.thumbnails?.at(-1)?.url
+      };
+      trackCache.set(cacheKey, { track: resolved, expiresAt: Date.now() + 5 * 60_000 });
+      return { ...resolved };
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError || new Error("No track found");
 }
 
 function stopProgressTimer(state) {
@@ -664,7 +686,8 @@ client.on("interactionCreate", async (interaction) => {
       }
     } catch (error) {
       console.error("Play failed:", error);
-      await interaction.editReply(`Could not start playback: ${error.message}`).catch(() => {});
+      const shortMsg = String(error.message || "Unknown error").split("\n").find((l) => l.includes("ERROR:")) || String(error.message).slice(0, 220);
+      await interaction.editReply(`Could not start playback: ${shortMsg}`).catch(() => {});
     }
   }
   } catch (error) {
