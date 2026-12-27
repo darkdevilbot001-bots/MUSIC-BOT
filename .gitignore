@@ -1,7 +1,5 @@
 node_modules/
 .env
 *.log
-bin/
-tools/
 cookies.txt
 *.jar

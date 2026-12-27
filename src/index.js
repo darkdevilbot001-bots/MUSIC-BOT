@@ -109,7 +109,7 @@ async function handleCommand(interaction) {
     }
     case "autoplay": {
       const enabled = musicPlayer.setAutoplay(guildId, !musicPlayer.status(guildId)?.autoplay);
-      await interaction.reply({ content: `YouTube autoplay ${enabled ? "enabled" : "disabled"}.`, ...ephemeral });
+      await interaction.reply({ content: `Internet Archive autoplay ${enabled ? "enabled" : "disabled"}.`, ...ephemeral });
       break;
     }
     default:
@@ -122,7 +122,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
     await handleCommand(interaction);
   } catch (error) {
     console.error(`Music command failed (${interaction.commandName || "interaction"}):`, error);
-    const message = "The music command failed. Check the bot logs and YouTube cookie configuration.";
+    const message = "The music command failed. Check the bot logs and Internet Archive availability.";
     if (interaction.deferred || interaction.replied) {
       await interaction.editReply(message).catch((replyError) => {
         console.error("Could not send music command error response:", replyError.message);

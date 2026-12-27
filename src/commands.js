@@ -3,8 +3,8 @@ import { SlashCommandBuilder } from "discord.js";
 export const commands = [
   new SlashCommandBuilder()
     .setName("play")
-    .setDescription("Search YouTube or play a YouTube URL")
-    .addStringOption((option) => option.setName("query").setDescription("Song name or URL").setRequired(true)),
+    .setDescription("Search free licensed Internet Archive music")
+    .addStringOption((option) => option.setName("query").setDescription("Song or artist name").setRequired(true)),
   new SlashCommandBuilder().setName("join").setDescription("Join your current voice channel"),
   new SlashCommandBuilder().setName("leave").setDescription("Leave the voice channel and clear the queue"),
   new SlashCommandBuilder().setName("pause").setDescription("Pause the current track"),
@@ -19,5 +19,5 @@ export const commands = [
   new SlashCommandBuilder().setName("queue").setDescription("Show the current queue"),
   new SlashCommandBuilder().setName("nowplaying").setDescription("Show the current track"),
   new SlashCommandBuilder().setName("shuffle").setDescription("Shuffle the queued tracks"),
-  new SlashCommandBuilder().setName("autoplay").setDescription("Toggle automatic YouTube queue continuation")
+  new SlashCommandBuilder().setName("autoplay").setDescription("Toggle automatic Internet Archive queue continuation")
 ].map((command) => command.toJSON());

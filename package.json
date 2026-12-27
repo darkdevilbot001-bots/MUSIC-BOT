@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "YouTube-only Discord music bot using Discord voice",
+  "description": "Internet Archive Discord music bot using Discord voice",
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
@@ -19,8 +19,6 @@
     "discord.js": "^14.29.0",
     "dotenv": "^17.2.3",
     "libsodium-wrappers": "^0.9.0",
-    "opusscript": "^0.1.1",
-    "play-dl": "^1.9.7",
-    "yt-dlp-wrap": "^2.3.12"
+    "opusscript": "^0.1.1"
   }
 }
