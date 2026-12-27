@@ -16,10 +16,82 @@ import { spawn } from "node:child_process";
 import http from "node:http";
 import ffmpegPath from "ffmpeg-static";
 import path from "node:path";
+import fs from "node:fs";
+import os from "node:os";
+import { fileURLToPath } from "node:url";
+import ytDlpWrap from "yt-dlp-wrap";
 import { config, validateConfig } from "./config.js";
 import { commands } from "./commands.js";
 
 validateConfig();
+const YTDlpWrap = ytDlpWrap.default;
+
+// --- YouTube cookie support ---------------------------------------------------
+// Accepts either a raw Netscape cookie file (YOUTUBE_COOKIES) or a base64-encoded
+// Netscape cookie file (YOUTUBE_COOKIES_B64). Decodes/writes to a temp file so
+// yt-dlp can authenticate with YouTube (age-restricted / region-blocked content).
+let youtubeCookieFile = null;
+let ytCookieContent = config.youtubeCookies;
+if (!ytCookieContent && config.youtubeCookiesB64) {
+  try {
+    ytCookieContent = Buffer.from(config.youtubeCookiesB64, "base64").toString("utf8");
+  } catch (err) {
+    console.warn("Failed to decode YOUTUBE_COOKIES_B64:", err.message);
+  }
+}
+if (ytCookieContent) {
+  try {
+    youtubeCookieFile = path.join(os.tmpdir(), `youtube-cookies-${process.pid}.txt`);
+    fs.writeFileSync(youtubeCookieFile, ytCookieContent, { mode: 0o600 });
+    console.log("YouTube cookies configured.");
+    process.once("exit", () => fs.rmSync(youtubeCookieFile, { force: true }));
+  } catch (err) {
+    console.warn("Could not write YouTube cookie file:", err.message);
+    youtubeCookieFile = null;
+  }
+} else {
+  console.log("No YouTube cookies configured (YOUTUBE_COOKIES_B64 / YOUTUBE_COOKIES) — YouTube playback may be limited.");
+}
+
+const executableName = process.platform === "win32" ? "yt-dlp.exe" : "yt-dlp";
+const bundledYtDlpPath = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", executableName);
+const YT_DLP_PATH = process.env.YTDLP_PATH ||
+  (fs.existsSync(bundledYtDlpPath)
+    ? bundledYtDlpPath
+    : path.join(os.tmpdir(), "music-bot", executableName));
+let ytDlpDownload;
+
+async function ensureYtDlp() {
+  if (fs.existsSync(YT_DLP_PATH)) return;
+  if (!ytDlpDownload) {
+    ytDlpDownload = (async () => {
+      fs.mkdirSync(path.dirname(YT_DLP_PATH), { recursive: true });
+      await YTDlpWrap.downloadFromGithub(YT_DLP_PATH, undefined, process.platform);
+      if (process.platform !== "win32") fs.chmodSync(YT_DLP_PATH, 0o755);
+      console.log(`Downloaded yt-dlp for ${process.platform}.`);
+    })().catch((error) => {
+      ytDlpDownload = null;
+      throw new Error(`Could not download yt-dlp for ${process.platform}: ${error.message}`);
+    });
+  }
+  await ytDlpDownload;
+}
+
+// Spawn yt-dlp and capture stdout/stderr as text.
+async function runYtDlp(args) {
+  await ensureYtDlp();
+  return new Promise((resolve, reject) => {
+    const proc = spawn(YT_DLP_PATH, args, { stdio: ["pipe", "pipe", "pipe"] });
+    let out = "", err = "";
+    proc.stdout.on("data", (d) => { out += d.toString(); });
+    proc.stderr.on("data", (d) => { err += d.toString(); });
+    proc.on("close", (code) => {
+      if (code === 0) resolve({ stdout: out, stderr: err });
+      else reject(new Error(`yt-dlp exited ${code}: ${(err || out).trim().slice(0, 600)}`));
+    });
+    proc.on("error", reject);
+  });
+}
 
 process.on("unhandledRejection", (reason) => console.error("Unhandled rejection:", reason));
 process.on("uncaughtException", (error) => console.error("Uncaught exception:", error));
@@ -189,6 +261,42 @@ async function resolveSoundCloud(query) {
   };
 }
 
+const YOUTUBE_URL_RE = /(?:youtube\.com\/(?:watch\?.*v=|playlist\?|shorts\/|embed\/)|youtu\.be\/|youtube-nocookie\.com)/i;
+
+// Resolve YouTube metadata + a direct audio stream URL using yt-dlp with cookies (if configured).
+async function resolveYouTube(query) {
+  const args = [
+    "--no-warnings",
+    "--no-check-certificates",
+    "--no-playlist",
+    "--dump-single-json",
+    "-f", "bestaudio[ext=m4a]/bestaudio/best"
+  ];
+  if (youtubeCookieFile) {
+    args.push("--cookies", youtubeCookieFile);
+  }
+  args.push(query);
+
+  const { stdout } = await runYtDlp(args);
+  let info;
+  try {
+    info = JSON.parse(stdout.trim().split("\n")[0]);
+  } catch (err) {
+    throw new Error(`yt-dlp returned invalid JSON: ${err.message}`);
+  }
+
+  return {
+    title: info.title || "Unknown title",
+    author: info.uploader || info.artist || info.channel || "Unknown",
+    url: info.webpage_url || query,
+    streamUrl: info.url || null,
+    duration: info.duration ? Math.round(info.duration) : 0,
+    thumbnail: info.thumbnail || null,
+    source: "youtube",
+    youtubeUrl: info.webpage_url || query
+  };
+}
+
 // Resolve track metadata; use fast SoundCloud API (<1s) when YouTube cookies aren't set on cloud hosts.
 async function resolveTrack(query) {
   const cacheKey = query.trim().toLowerCase();
@@ -197,8 +305,21 @@ async function resolveTrack(query) {
     return { ...cached.track };
   }
   const isUrl = /^https?:\/\//i.test(query);
+  const isYouTubeUrl = isUrl && YOUTUBE_URL_RE.test(query);
 
-  // Only use SoundCloud for free source audio - no YouTube
+
+  // YouTube URLs go straight to yt-dlp (authenticated with cookies when provided).
+  if (isYouTubeUrl) {
+    try {
+      const resolved = await resolveYouTube(query);
+      trackCache.set(cacheKey, { track: resolved, expiresAt: Date.now() + 5 * 60_000 });
+      return { ...resolved };
+    } catch (err) {
+      throw new Error(`YouTube resolve failed: ${err.message}`);
+    }
+  }
+
+  // Fast SoundCloud lookup for everything else.
   try {
     const resolved = await resolveSoundCloud(query);
     trackCache.set(cacheKey, { track: resolved, expiresAt: Date.now() + 5 * 60_000 });
@@ -207,15 +328,18 @@ async function resolveTrack(query) {
     console.warn("SoundCloud fast lookup missed:", err.message);
   }
 
-  // If SoundCloud fails and it's a URL, re-throw; if search, try again
-  if (isUrl) throw new Error("No track found on SoundCloud");
-  try {
-    const resolved = await resolveSoundCloud(`scsearch1:${query}`);
-    trackCache.set(cacheKey, { track: resolved, expiresAt: Date.now() + 5 * 60_000 });
-    return { ...resolved };
-  } catch (err2) {
-    console.warn("SoundCloud search also failed:", err2.message);
+  // SoundCloud failed: if it's a search query and YouTube cookies are available, try YouTube search.
+  if (!isUrl && youtubeCookieFile) {
+    try {
+      const resolved = await resolveYouTube(`ytsearch1:${query}`);
+      trackCache.set(cacheKey, { track: resolved, expiresAt: Date.now() + 5 * 60_000 });
+      return { ...resolved };
+    } catch (err2) {
+      console.warn("YouTube fallback search also failed:", err2.message);
+    }
   }
+
+  if (isUrl) throw new Error("No track found on SoundCloud");
   throw new Error("No track found on SoundCloud");
 }
 
@@ -340,14 +464,14 @@ function getState(guildId) {
   return state;
 }
 
-// Stream directly via ffmpeg when a direct SoundCloud streamUrl is available.
-// Throws if no streamUrl (only free sources supported: SoundCloud).
+// Stream directly via ffmpeg from a direct stream URL (SoundCloud free sources or YouTube
+// audio extracted with yt-dlp + cookies). Throws if no stream URL is available.
 async function createResource(track, seekSeconds = 0, volume = 100) {
   const seekArgs = seekSeconds > 0 ? ["-ss", String(seekSeconds)] : [];
   let ffmpeg;
 
   if (!track.streamUrl) {
-    throw new Error("No stream URL available - only SoundCloud free sources supported");
+    throw new Error("No stream URL available - only SoundCloud free sources and YouTube (with cookies) are supported");
   }
 
   ffmpeg = spawn(ffmpegPath, [
@@ -448,7 +572,8 @@ async function playNext(guildId, forcedTrack, seekSeconds = 0) {
   state.current = track;
   state.seekOffset = seekSeconds;
   try {
-    console.log(`Playing [SoundCloud] ${track.title} (seek=${seekSeconds}s)`);
+    const srcLabel = track.source === "youtube" ? "YouTube" : "SoundCloud";
+    console.log(`Playing [${srcLabel}] ${track.title} (seek=${seekSeconds}s)`);
     const resource = await createResource(track, seekSeconds, state.volume);
     state.currentResource = resource;
     state.audioPlayer.play(resource);

@@ -18,7 +18,7 @@ This build uses Discord.js, `@discordjs/voice`, yt-dlp, and bundled FFmpeg. It h
 6. Run `npm run deploy`.
 7. Run `npm start`.
 
-The bot downloads yt-dlp into `bin/` if needed and uses `ffmpeg-static`.
+The bot uses a platform-matched yt-dlp binary from `bin/` when available, or downloads it on first YouTube playback (to the system temp directory), and uses `ffmpeg-static`. On Render, set `YOUTUBE_COOKIES_B64` to the base64-encoded Netscape cookie file if YouTube requires authentication. Keep cookies private and rotate them if exposed.
 
 ## Commands
 
