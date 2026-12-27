@@ -5,6 +5,7 @@ const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { PassThrough } = require('node:stream');
 const { ROOT, TMP_DIR } = require('./tools');
+const { createWritableCookieCopy } = require('./cookieFile');
 
 const tools = { ffmpeg: 'ffmpeg', ytdlp: 'yt-dlp' };
 const START_TIMEOUT_MS = 60_000;
@@ -27,7 +28,26 @@ function ytdlpArgs() {
 }
 
 function spawnTool(command, args) {
-  return spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, TMPDIR: TMP_DIR } });
+  let cookieCopy;
+  const cookieIndex = command === tools.ytdlp ? args.indexOf('--cookies') : -1;
+  if (cookieIndex !== -1) {
+    cookieCopy = createWritableCookieCopy(args[cookieIndex + 1], TMP_DIR);
+    args = args.slice();
+    args[cookieIndex + 1] = cookieCopy.path;
+  }
+
+  let child;
+  try {
+    child = spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, TMPDIR: TMP_DIR } });
+  } catch (err) {
+    cookieCopy?.cleanup();
+    throw err;
+  }
+  if (cookieCopy) {
+    child.once('error', cookieCopy.cleanup);
+    child.once('close', cookieCopy.cleanup);
+  }
+  return child;
 }
 
 // Keeps the last part of a process's error output.

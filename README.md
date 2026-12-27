@@ -30,6 +30,10 @@ Render supplies the `PORT` value. The bot listens on that port and on `0.0.0.0`.
 Render's free Web Services can spin down when idle, so they are not reliable for a bot that must stay
 connected to Discord voice continuously.
 
+For YouTube cookies, upload a fresh Netscape-format `cookies.txt` under **Environment → Secret Files**,
+then set `YTDLP_COOKIES` to `/etc/secrets/cookies.txt`. Use a spare Google account and never commit
+or share the cookie file.
+
 ## Permissions
 
 Invite with the `bot` and `applications.commands` scopes. The bot needs View Channel,
