@@ -7,6 +7,7 @@ const {
 const { generateDependencyReport } = require('@discordjs/voice');
 const tools = require('./tools');
 const media = require('./media');
+const { createHealthServer } = require('./healthServer');
 const { GuildPlayer } = require('./player');
 const commands = require('./commands');
 const store = require('./store');
@@ -28,6 +29,15 @@ if (!TOKEN || TOKEN.startsWith('YOUR_')) {
   console.error('Missing DISCORD_TOKEN. Add it in Pterodactyl > Startup, or in a .env file.');
   process.exit(1);
 }
+
+const healthServer = createHealthServer();
+healthServer.on('error', err => {
+  console.error('[http] Health server failed:', err.message);
+  process.exit(1);
+});
+healthServer.listen(Number(process.env.PORT) || 10000, '0.0.0.0', () => {
+  console.log(`[http] Health endpoint listening on port ${healthServer.address().port}.`);
+});
 
 let client;   // created at startup, once we know which intents are allowed
 const players = new Map();
@@ -378,6 +388,7 @@ process.on('unhandledRejection', err => console.error('[process] Unhandled rejec
 
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.once(sig, () => {
+    healthServer.close();
     for (const player of players.values()) {
       player.stop();
       player.connection?.destroy();

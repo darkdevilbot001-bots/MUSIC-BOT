@@ -15,6 +15,21 @@ If your panel does not run `npm install` automatically, run it once before start
 
 **Delete the old `AUDIO_GAIN` variable.** It is no longer used (a value of `0` or empty muted the old bot).
 
+## Deploying on Render
+
+Create a **Web Service** from the `main` branch, leave Root Directory blank, and use:
+
+- Build Command: `npm ci`
+- Start Command: `npm start`
+- Health Check Path: `/health`
+
+Set `DISCORD_TOKEN` and, preferably, `GUILD_ID` as environment variables in Render. The bot registers
+slash commands when it starts; `CLIENT_ID` is only needed if you run `npm run deploy` manually.
+
+Render supplies the `PORT` value. The bot listens on that port and on `0.0.0.0`.
+Render's free Web Services can spin down when idle, so they are not reliable for a bot that must stay
+connected to Discord voice continuously.
+
 ## Permissions
 
 Invite with the `bot` and `applications.commands` scopes. The bot needs View Channel,
