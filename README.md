@@ -12,7 +12,7 @@ This is a standalone slash-command bot using the existing D4C music player from 
 - `/autoplay mood` — start continuous music for a mood or search phrase
 - `/leave` — disconnect and clear the queue
 
-The player uses the existing `play-dl` and `yt-dlp` playback/fallback logic. Playback availability can vary by provider and hosting network; check the worker logs if a source is unavailable.
+Text searches and autocomplete prefer YouTube, then fall back to SoundCloud. Playback uses the existing `play-dl` and `yt-dlp` fallback logic. Availability can vary by provider and hosting network; check the Render logs if a source is unavailable.
 
 ## Discord setup
 

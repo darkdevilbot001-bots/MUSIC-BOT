@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { normalizeYouTubeUrl } = require('../src/musicPlayer');
+const searchMusic = require('../src/musicSearch');
 
 test('normalizes standard, short, and Shorts YouTube links for playback', () => {
   assert.equal(
@@ -21,4 +22,32 @@ test('rejects non-YouTube URLs and malformed video IDs', () => {
   assert.equal(normalizeYouTubeUrl('https://example.com/abcdefghijk'), null);
   assert.equal(normalizeYouTubeUrl('https://youtube.com/watch?v=short'), null);
   assert.equal(normalizeYouTubeUrl('not a URL'), null);
+});
+
+test('music search prefers YouTube results', async () => {
+  const searchCalls = [];
+  const results = await searchMusic('kalyani', async (_query, options) => {
+    if (options.source.youtube) {
+      searchCalls.push('youtube');
+      return [{ title: 'YouTube result', url: 'https://www.youtube.com/watch?v=abcdefghijk' }];
+    }
+    searchCalls.push('soundcloud');
+    return [{ title: 'SoundCloud result', permalink: 'https://soundcloud.com/artist/track' }];
+  });
+  assert.deepEqual(searchCalls, ['youtube']);
+  assert.equal(results[0].title, 'YouTube result');
+});
+
+test('music search falls back to SoundCloud when YouTube search fails', async () => {
+  const searchCalls = [];
+  const results = await searchMusic('kalyani', async (_query, options) => {
+    if (options.source.youtube) {
+      searchCalls.push('youtube');
+      throw new Error('YouTube search unavailable');
+    }
+    searchCalls.push('soundcloud');
+    return [{ name: 'SoundCloud result', permalink: 'https://soundcloud.com/artist/track' }];
+  });
+  assert.deepEqual(searchCalls, ['youtube', 'soundcloud']);
+  assert.equal(results[0].title, 'SoundCloud result');
 });

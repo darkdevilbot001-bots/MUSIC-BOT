@@ -4,6 +4,7 @@ const path = require('node:path');
 const https = require('node:https');
 const fs = require('node:fs');
 const YTDlpWrap = require('yt-dlp-wrap').default;
+const searchMusic = require('./musicSearch');
 
 const queues = new Map();
 const isWin = process.platform === 'win32';
@@ -568,18 +569,18 @@ async function addTrack(context, url) {
     console.log(`[music] Unparseable YouTube URL: ${url}`);
     return `❌ Could not parse that YouTube URL. Please double-check it and try again.`;
   } else {
-    // It's a plain text search query — find best match on SoundCloud
-    console.log(`[music] Input is a search query: "${url}". Searching SoundCloud...`);
+    // Search YouTube first for text queries; SoundCloud is the fallback.
+    console.log(`[music] Input is a search query: "${url}". Searching YouTube, then SoundCloud...`);
     try {
-      const scResults = await play.search(url, { source: { soundcloud: 'tracks' }, limit: 1 });
-      if (!scResults || scResults.length === 0) throw new Error('No SoundCloud results found');
-      const best = scResults[0];
-      title = best.name || best.title || url;
-      thumbnail = best.thumbnail || null;
-      finalUrl = best.permalink || best.url;  // use permalink — api.soundcloud.com URLs are not streamable
-      console.log(`[music] SoundCloud search resolved "${url}" => "${title}" at ${finalUrl}`);
-    } catch (scErr) {
-      return `Could not find any track matching: **${url}**. Try a YouTube URL or a more specific search term.`;
+      const results = await search(url);
+      const best = results?.find((result) => result.url);
+      if (!best) return `Could not find any track matching: **${url}**. Try a YouTube or SoundCloud URL.`;
+      title = best.title || url;
+      finalUrl = best.url;
+      console.log(`[music] Search resolved "${url}" => "${title}" at ${finalUrl}`);
+    } catch (searchError) {
+      console.error(`[music] Search failed for "${url}":`, searchError);
+      return `Could not search for **${url}**. Check the Render logs and try again.`;
     }
   }
 
@@ -702,27 +703,8 @@ function status(guildId) {
 }
 
 async function search(query) {
-  try {
-    await initPlayDl();
-    const scResults = await play.search(query, { limit: 10, source: { soundcloud: 'tracks' } });
-    if (scResults && scResults.length > 0) {
-      return scResults.map((result) => ({
-        title: result.name || result.title || 'Audio Track',
-        url: result.permalink || result.url,  // permalink is the proper soundcloud.com URL
-        duration: result.durationInSec ? `${Math.floor(result.durationInSec / 60)}:${String(result.durationInSec % 60).padStart(2, '0')}` : 'Track'
-      }));
-    }
-  } catch (err) {
-    console.log(`[search] SoundCloud search warning: ${err.message}`);
-  }
-
-  try {
-    const ytResults = await play.search(query, { limit: 10, source: { youtube: 'video' } });
-    return ytResults.map((result) => ({ title: result.title, url: result.url, duration: result.durationRaw }));
-  } catch (err) {
-    console.error(`[search] YouTube search error: ${err.message}`);
-    return [];
-  }
+  await initPlayDl();
+  return searchMusic(query, (searchQuery, options) => play.search(searchQuery, options));
 }
 
 function stop(guildId) {
