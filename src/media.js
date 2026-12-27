@@ -88,4 +88,17 @@ async function getRelated(seed, history, player) {
     && track.info.duration <= 600_000) || null;
 }
 
-module.exports = { getTrack, getRelated };
+async function getSoundCloudFallback(seed, player) {
+  const info = seed?.info;
+  if (!info?.title) return null;
+  const query = [info.title, info.author].filter(Boolean).join(' ');
+  const requesterName = seed.userData?.requesterName || 'Autoplay';
+  const result = await player.search({ query, source: 'scsearch' }, { username: requesterName });
+  const track = result.tracks?.[0];
+  if (track) {
+    track.userData = { ...track.userData, requesterName };
+  }
+  return track || null;
+}
+
+module.exports = { getTrack, getRelated, getSoundCloudFallback };

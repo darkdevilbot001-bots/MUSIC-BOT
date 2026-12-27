@@ -65,3 +65,24 @@ test('autoplay searches SoundCloud first and excludes previously played tracks',
   assert.deepEqual(calls, ['scsearch']);
   assert.equal(next.info.title, 'New related track');
 });
+
+test('YouTube playback fallback searches SoundCloud and preserves requester attribution', async () => {
+  const calls = [];
+  const player = {
+    async search(query, requester) {
+      calls.push({ query, requester });
+      return { tracks: [track('SoundCloud alternative')] };
+    }
+  };
+  const failedTrack = {
+    info: { title: 'Song title', author: 'Artist', sourceName: 'youtube' },
+    userData: { requesterName: 'Music fan' }
+  };
+
+  const fallback = await media.getSoundCloudFallback(failedTrack, player);
+
+  assert.equal(calls[0].query.source, 'scsearch');
+  assert.match(calls[0].query.query, /Song title Artist/);
+  assert.equal(fallback.info.title, 'SoundCloud alternative');
+  assert.equal(fallback.userData.requesterName, 'Music fan');
+});

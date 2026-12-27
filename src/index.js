@@ -376,7 +376,8 @@ async function createClient() {
   client.lavalink.on('trackStart', (lavaPlayer, track) => players.get(lavaPlayer.guildId)?.onTrackStart(track));
   client.lavalink.on('trackEnd', (lavaPlayer) => players.get(lavaPlayer.guildId)?.onTrackEnd());
   client.lavalink.on('trackError', (lavaPlayer, track, payload) => {
-    players.get(lavaPlayer.guildId)?.onTrackError(track, payload);
+    players.get(lavaPlayer.guildId)?.onTrackError(track, payload)
+      .catch(err => console.warn(`[fallback:${lavaPlayer.guildId}] Could not recover track: ${err.message}`));
   });
   client.lavalink.on('queueEnd', (lavaPlayer, track) => {
     players.get(lavaPlayer.guildId)?.onQueueEnd(track)

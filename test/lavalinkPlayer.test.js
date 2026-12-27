@@ -38,7 +38,10 @@ function createManager() {
       state.playing = Boolean(state.queue.current);
     }
   };
-  player.queue.add = async track => { state.queue.tracks.push(track); };
+  player.queue.add = async (track, index) => {
+    if (Number.isInteger(index)) state.queue.tracks.splice(index, 0, track);
+    else state.queue.tracks.push(track);
+  };
   return {
     state,
     manager: {
@@ -66,4 +69,42 @@ test('GuildPlayer connects to Lavalink and starts queued tracks with a stable cu
   assert.equal(state.playing, true);
   assert.equal(player.current.title, 'Test song');
   assert.equal(player.current, player.current);
+});
+
+test('YouTube track errors queue a SoundCloud replacement without reporting a false failure', async t => {
+  const media = require('../src/media');
+  const originalFallback = media.getSoundCloudFallback;
+  const alternative = {
+    info: { title: 'SoundCloud alternative', sourceName: 'soundcloud' },
+    userData: {}
+  };
+  media.getSoundCloudFallback = async () => alternative;
+  t.after(() => { media.getSoundCloudFallback = originalFallback; });
+
+  const { manager, state } = createManager();
+  let errors = 0;
+  const player = new GuildPlayer('guild-id', manager, { onError: () => { errors++; } });
+  await player.connect({ id: 'voice-id' }, 'text-id');
+  player.autoplay = false;
+  const failedTrack = {
+    info: {
+      title: 'Restricted YouTube track',
+      uri: 'https://www.youtube.com/watch?v=restricted',
+      sourceName: 'youtube'
+    },
+    userData: { requesterName: 'tester' }
+  };
+  state.queue.current = failedTrack;
+  state.playing = true;
+
+  await player.onTrackError(failedTrack, { message: 'This video requires login.' });
+
+  assert.equal(state.queue.tracks[0], alternative);
+  assert.equal(state.queue.tracks[0].userData.requesterName, 'tester');
+  assert.equal(errors, 0);
+
+  state.queue.current = null;
+  state.playing = false;
+  await player.onQueueEnd(failedTrack);
+  assert.equal(state.playing, false);
 });

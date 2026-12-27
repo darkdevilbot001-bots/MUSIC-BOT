@@ -31,6 +31,7 @@ class GuildPlayer {
     this.lavalinkPlayer = null;
     this._currentTrack = null;
     this._currentView = null;
+    this.pendingFallback = null;
     this.textChannel = null;
     this.panel = null;
     this.autoplay = true;
@@ -123,12 +124,61 @@ class GuildPlayer {
   onTrackError(track, payload) {
     const view = trackView(track);
     const message = payload?.exception?.message || payload?.message || 'The Lavalink node could not play this track.';
-    if (view) this.onError(this, view, new Error(message));
     console.error(`[stream:${this.guildId}] Lavalink track error:`, message);
     this.onUpdate(this);
+
+    const sourceName = String(track?.info?.sourceName || '').toLowerCase();
+    const uri = String(track?.info?.uri || '');
+    const isYouTube = sourceName === 'youtube' || /(?:youtube\.com|youtu\.be)/i.test(uri);
+    if (!isYouTube || !this.lavalinkPlayer || this.pendingFallback) {
+      if (view) this.onError(this, view, new Error(message));
+      return Promise.resolve(null);
+    }
+
+    const fallback = { recovered: false, promise: null };
+    this.pendingFallback = fallback;
+    fallback.promise = media.getSoundCloudFallback(track, this.lavalinkPlayer)
+      .then(async alternative => {
+        if (!alternative || this.stopped || this.pendingFallback !== fallback) {
+          if (!alternative && view) this.onError(this, view, new Error(message));
+          return null;
+        }
+
+        alternative.userData = {
+          ...alternative.userData,
+          requesterName: view?.requester || 'Autoplay'
+        };
+        const lavaPlayer = this.lavalinkPlayer;
+        if (lavaPlayer.queue.current || lavaPlayer.playing || lavaPlayer.queue.tracks.length) {
+          await lavaPlayer.queue.add(alternative, 0);
+        } else {
+          await this.enqueue(alternative);
+        }
+        fallback.recovered = true;
+        console.log(`[fallback:${this.guildId}] Trying SoundCloud: ${alternative.info.title}`);
+        this.onUpdate(this);
+        return alternative;
+      })
+      .catch(err => {
+        console.warn(`[fallback:${this.guildId}] SoundCloud search failed: ${err.message}`);
+        if (view) this.onError(this, view, new Error(message));
+        return null;
+      })
+      .finally(() => {
+        if (this.pendingFallback === fallback) this.pendingFallback = null;
+      });
+    return fallback.promise;
   }
 
   async onQueueEnd(track) {
+    const pendingFallback = this.pendingFallback;
+    if (pendingFallback) {
+      await pendingFallback.promise;
+      if (pendingFallback.recovered) {
+        this.onUpdate(this);
+        return;
+      }
+    }
     this.onUpdate(this);
     if (this.stopped || !this.autoplay || !this.canAutoplay(this)) return;
     const seed = track || this.lavalinkPlayer?.queue.previous[0];
