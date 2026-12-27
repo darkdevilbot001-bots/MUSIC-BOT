@@ -6,10 +6,9 @@
 2. Upload this ZIP and extract it directly into `/home/container`.
 3. **Startup tab: choose a Node.js 22 (or newer) Docker image.** Node 20 will not work.
 4. Startup file: `index.js`.
-5. Set `DISCORD_TOKEN` and `GUILD_ID` (your server ID). If your panel has no variable fields,
-   copy `.env.example` to `.env` and fill it in.
+5. Set `DISCORD_TOKEN`. If your panel has no variable fields, copy `.env.example` to `.env` and fill it in.
 6. Start the server. The panel installs packages, the bot downloads `yt-dlp` on first start,
-   and the slash commands register themselves.
+   and the slash commands register globally for all servers the bot joins.
 
 If your panel does not run `npm install` automatically, run it once before starting.
 
@@ -23,16 +22,21 @@ Create a **Web Service** from the `main` branch, leave Root Directory blank, and
 - Start Command: `npm start`
 - Health Check Path: `/health`
 
-Set `DISCORD_TOKEN` and, preferably, `GUILD_ID` as environment variables in Render. The bot registers
-slash commands when it starts; `CLIENT_ID` is only needed if you run `npm run deploy` manually.
+Set `DISCORD_TOKEN` as an environment variable in Render. The bot registers slash commands globally
+when it starts, so no `GUILD_ID` is needed. Invite the bot to each server with the `bot` and
+`applications.commands` scopes. Global commands can take a while to appear after first registration.
+`CLIENT_ID` is only needed if you run `npm run deploy` manually.
 
 Render supplies the `PORT` value. The bot listens on that port and on `0.0.0.0`.
 Render's free Web Services can spin down when idle, so they are not reliable for a bot that must stay
 connected to Discord voice continuously.
 
-For YouTube cookies, upload a fresh Netscape-format `cookies.txt` under **Environment → Secret Files**,
-then set `YTDLP_COOKIES` to `/etc/secrets/cookies.txt`. Use a spare Google account and never commit
-or share the cookie file.
+For YouTube cookies, use a spare Google account. Open a new private/incognito window, sign in to
+YouTube, visit `https://www.youtube.com/robots.txt` in that same tab, export only `youtube.com`
+cookies with a recommended browser extension, then close the private window without reusing it.
+Follow the [yt-dlp cookie instructions](https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies).
+Upload the fresh Netscape-format `cookies.txt` under **Environment → Secret Files**, then set
+`YTDLP_COOKIES` to `/etc/secrets/cookies.txt`. Never commit or share the cookie file.
 
 ## Permissions
 

@@ -14,7 +14,6 @@ const store = require('./store');
 const images = require('./images');
 
 const TOKEN = process.env.DISCORD_TOKEN?.trim();
-const GUILD_ID = process.env.GUILD_ID?.trim();
 const DEFAULT_PREFIX = process.env.PREFIX?.trim() || '!';
 const AUTO_LINK = String(process.env.AUTO_LINK).toLowerCase() !== 'false';
 const MUSIC_LINK = /https?:\/\/(?:(?:www|m|music)\.)?(?:youtube\.com\/(?:watch\?|shorts\/|live\/)|youtu\.be\/|soundcloud\.com\/|on\.soundcloud\.com\/|open\.spotify\.com\/(?:intl-[a-z-]+\/)?track\/)[^\s<>|]+/i;
@@ -375,10 +374,10 @@ async function onReady() {
   console.log('[voice] Dependency report:\n' + generateDependencyReport());
   client.user.setPresence({ status: PresenceUpdateStatus.DoNotDisturb, activities: [{ name: 'Ultra Premium Music', type: ActivityType.Listening }] });
   try {
-    await client.application.commands.set(commands, GUILD_ID || undefined);
-    console.log(`[startup] Slash commands registered ${GUILD_ID ? 'in your server' : 'globally'}.`);
+    await client.application.commands.set(commands);
+    console.log('[startup] Slash commands registered globally.');
   } catch (err) {
-    console.error('[startup] Could not register slash commands. Check GUILD_ID and that the bot was invited with applications.commands:', err.message);
+    console.error('[startup] Could not register global slash commands. Check the bot token and application command access:', err.message);
   }
   await keepConnected();
   setInterval(() => keepConnected().catch(err => console.warn('[247]', err.message)), 30_000).unref();
