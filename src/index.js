@@ -17,7 +17,7 @@ import http from "node:http";
 import ffmpegPath from "ffmpeg-static";
 import YTDlpWrap from "yt-dlp-wrap";
 import { existsSync } from "node:fs";
-import { chmod, mkdir } from "node:fs/promises";
+import { chmod, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { config, validateConfig } from "./config.js";
 import { commands } from "./commands.js";
@@ -44,9 +44,12 @@ const client = new Client({
 const ytDlpPath = path.resolve("bin", process.platform === "win32" ? "yt-dlp.exe" : "yt-dlp");
 await mkdir(path.dirname(ytDlpPath), { recursive: true });
 if (!existsSync(ytDlpPath)) {
-  console.log(`Downloading yt-dlp for ${process.platform}...`);
-  const releases = await YTDlpWrap.default.getGithubReleases(1, 1);
-  await YTDlpWrap.default.downloadFromGithub(ytDlpPath, releases[0].tag_name, process.platform);
+  const fileName = process.platform === "win32" ? "yt-dlp.exe" : "yt-dlp";
+  const downloadUrl = `https://github.com/yt-dlp/yt-dlp/releases/latest/download/${fileName}`;
+  console.log(`Downloading ${fileName} from GitHub releases...`);
+  const res = await fetch(downloadUrl);
+  if (!res.ok) throw new Error(`Failed to download ${fileName}: HTTP ${res.status}`);
+  await writeFile(ytDlpPath, Buffer.from(await res.arrayBuffer()));
 }
 if (process.platform !== "win32") {
   await chmod(ytDlpPath, 0o755);
