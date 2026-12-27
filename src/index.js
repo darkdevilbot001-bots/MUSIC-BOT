@@ -13,19 +13,19 @@ import {
   StreamType
 } from "@discordjs/voice";
 import { spawn } from "node:child_process";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import http from "node:http";
 import ffmpegPath from "ffmpeg-static";
 import path from "node:path";
 import fs from "node:fs";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
-import ytDlpWrap from "yt-dlp-wrap";
 import { config, validateConfig } from "./config.js";
 import { commands } from "./commands.js";
 import { resolveSearchTrack } from "./searchTrack.js";
 
 validateConfig();
-const YTDlpWrap = ytDlpWrap.default;
 
 // --- YouTube cookie support ---------------------------------------------------
 // Accepts either a raw Netscape cookie file (YOUTUBE_COOKIES) or a base64-encoded
@@ -66,13 +66,39 @@ async function ensureYtDlp() {
   if (fs.existsSync(YT_DLP_PATH)) return;
   if (!ytDlpDownload) {
     ytDlpDownload = (async () => {
+      const asset = {
+        win32: "yt-dlp.exe",
+        linux: "yt-dlp",
+        darwin: "yt-dlp_macos"
+      }[process.platform];
+      if (!asset) {
+        throw new Error(`Unsupported platform: ${process.platform}`);
+      }
+
       fs.mkdirSync(path.dirname(YT_DLP_PATH), { recursive: true });
-      await YTDlpWrap.downloadFromGithub(YT_DLP_PATH, undefined, process.platform);
-      if (process.platform !== "win32") fs.chmodSync(YT_DLP_PATH, 0o755);
+      const temporaryPath = `${YT_DLP_PATH}.${process.pid}.download`;
+      const response = await fetch(
+        `https://github.com/yt-dlp/yt-dlp/releases/latest/download/${asset}`,
+        { signal: AbortSignal.timeout(120_000), headers: { "User-Agent": "music-bot" } }
+      );
+      if (!response.ok) {
+        throw new Error(`GitHub returned HTTP ${response.status} ${response.statusText}`);
+      }
+      if (!response.body) {
+        throw new Error("GitHub returned an empty yt-dlp download");
+      }
+      try {
+        await pipeline(Readable.fromWeb(response.body), fs.createWriteStream(temporaryPath, { mode: 0o755 }));
+        if (process.platform !== "win32") fs.chmodSync(temporaryPath, 0o755);
+        fs.renameSync(temporaryPath, YT_DLP_PATH);
+      } catch (error) {
+        fs.rmSync(temporaryPath, { force: true });
+        throw error;
+      }
       console.log(`Downloaded yt-dlp for ${process.platform}.`);
     })().catch((error) => {
       ytDlpDownload = null;
-      throw new Error(`Could not download yt-dlp for ${process.platform}: ${error.message}`);
+      throw new Error(`Could not download yt-dlp for ${process.platform}: ${error.message || String(error)}`);
     });
   }
   await ytDlpDownload;
