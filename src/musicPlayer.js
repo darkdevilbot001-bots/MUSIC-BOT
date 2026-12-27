@@ -434,15 +434,12 @@ async function playNext(guildId) {
             type = pipedData.type;
             console.log(`[music:${guildId}] Layer 3 (Piped API) succeeded!`);
           } catch (layer3Err) {
-            console.log(`[music:${guildId}] Layer 3 failed (${layer3Err.message}), trying Layer 4 (play-dl)...`);
-            const playStream = await play.stream(track.url);
-            stream = playStream.stream;
-            type = playStream.type;
+            throw new Error(`Piped fallback failed: ${layer3Err.message}`, { cause: layer3Err });
           }
         } else {
-          const playStream = await play.stream(track.url);
-          stream = playStream.stream;
-          type = playStream.type;
+          throw new Error(`No additional audio source is available. SoundCloud fallback failed: ${layer2Err.message}`, {
+            cause: layer2Err,
+          });
         }
       }
     }
