@@ -2,6 +2,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const media = require('../src/media');
 
+// Retries exist for a cold node in production; tests do not need the production wait.
+media.setWakeRetryDelay(0);
+
 const track = title => ({
   info: {
     title,
@@ -87,7 +90,7 @@ test('YouTube playback fallback searches SoundCloud and preserves requester attr
   assert.equal(fallback.userData.requesterName, 'Music fan');
 });
 
-test('node timeouts are reported as availability errors instead of missing songs', async () => {
+test('node timeouts are retried and then reported as availability errors instead of missing songs', async () => {
   const calls = [];
   const player = {
     node: { connected: true },
@@ -104,7 +107,8 @@ test('node timeouts are reported as availability errors instead of missing songs
     media.getTrack('unique timeout query 2026', { username: 'tester' }, player),
     /Lavalink search timed out/
   );
-  assert.deepEqual(calls, ['scsearch', 'ytsearch']);
+  // Every attempt asks both sources before the error is surfaced.
+  assert.deepEqual(calls, ['scsearch', 'ytsearch', 'scsearch', 'ytsearch', 'scsearch', 'ytsearch']);
 });
 
 test('search does not query a disconnected Lavalink node', async () => {
