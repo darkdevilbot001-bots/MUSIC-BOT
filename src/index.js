@@ -63,10 +63,11 @@ if (rawCookies?.trim()) {
   await writeFile(cookiesPath, rawCookies.trim() + "\n", "utf8");
   console.log("Loaded YouTube cookies for yt-dlp.");
 }
+const hasYoutubeCookies = existsSync(cookiesPath);
 const ytDlpBaseArgs = [
   "--js-runtimes", `node:${process.execPath}`,
   "--no-playlist",
-  ...(existsSync(cookiesPath) ? ["--cookies", cookiesPath] : [])
+  ...(hasYoutubeCookies ? ["--cookies", cookiesPath] : [])
 ];
 
 const players = new Map();
@@ -163,8 +164,57 @@ const controls = (state) => {
 };
 
 const trackCache = new Map();
+let scClientId = null;
 
-// Resolve track metadata; fall back to SoundCloud search when YouTube blocks datacenter IPs without cookies.
+async function getSoundCloudClientId(forceRefresh = false) {
+  if (scClientId && !forceRefresh) return scClientId;
+  const html = await fetch("https://soundcloud.com/").then((r) => r.text());
+  const scripts = [...html.matchAll(/src="(https:\/\/a-v2\.sndcdn\.com\/assets\/[^"]+\.js)"/g)].map((m) => m[1]);
+  for (const scriptUrl of scripts.slice(-4)) {
+    const js = await fetch(scriptUrl).then((r) => r.text());
+    const match = js.match(/client_id:"([a-zA-Z0-9]{20,40})"/);
+    if (match) {
+      scClientId = match[1];
+      return scClientId;
+    }
+  }
+  throw new Error("Could not resolve SoundCloud client_id");
+}
+
+// Fast SoundCloud API v2 search (<1s) returning metadata and a direct ffmpeg-playable stream URL.
+async function resolveSoundCloud(query) {
+  let cid = await getSoundCloudClientId();
+  let res = await fetch(`https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(query)}&limit=1&client_id=${cid}`);
+  if (res.status === 401 || res.status === 403) {
+    cid = await getSoundCloudClientId(true);
+    res = await fetch(`https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(query)}&limit=1&client_id=${cid}`);
+  }
+  if (!res.ok) throw new Error(`SoundCloud search HTTP ${res.status}`);
+  const data = await res.json();
+  const track = data.collection?.[0];
+  if (!track) throw new Error("No track found on SoundCloud");
+
+  const transcoding = track.media?.transcodings?.find((x) => x.format?.protocol === "progressive") || track.media?.transcodings?.[0];
+  let streamUrl = null;
+  if (transcoding?.url) {
+    const streamRes = await fetch(`${transcoding.url}?client_id=${cid}`);
+    if (streamRes.ok) {
+      const streamData = await streamRes.json();
+      streamUrl = streamData?.url || null;
+    }
+  }
+
+  return {
+    title: track.title || "Unknown title",
+    author: track.user?.username || "Unknown",
+    url: track.permalink_url,
+    streamUrl,
+    duration: Math.round((track.duration || 0) / 1000),
+    thumbnail: track.artwork_url ? track.artwork_url.replace("-large.", "-t500x500.") : null
+  };
+}
+
+// Resolve track metadata; use fast SoundCloud API (<1s) when YouTube cookies aren't set on cloud hosts.
 async function resolveTrack(query) {
   const cacheKey = query.trim().toLowerCase();
   const cached = trackCache.get(cacheKey);
@@ -172,6 +222,15 @@ async function resolveTrack(query) {
     return { ...cached.track };
   }
   const isUrl = /^https?:\/\//i.test(query);
+
+  if (!isUrl && !hasYoutubeCookies) {
+    try {
+      const resolved = await resolveSoundCloud(query);
+      trackCache.set(cacheKey, { track: resolved, expiresAt: Date.now() + 5 * 60_000 });
+      return { ...resolved };
+    } catch {}
+  }
+
   const candidates = isUrl ? [query] : [`ytsearch1:${query}`, `scsearch1:${query}`];
   let lastError = null;
 
@@ -194,7 +253,7 @@ async function resolveTrack(query) {
         title: track.title || "Unknown title",
         author: track.channel || track.uploader || "Unknown",
         url: pageUrl,
-        streamUrl: track.url && track.url !== pageUrl ? track.url : null,
+        streamUrl: null,
         duration: track.duration || 0,
         thumbnail: track.thumbnail || track.thumbnails?.at(-1)?.url
       };
@@ -307,42 +366,62 @@ function getState(guildId) {
   return state;
 }
 
-// Stream via yt-dlp -> ffmpeg so yt-dlp handles YouTube headers, JS challenges, and retries without 403 errors.
+// Stream directly via ffmpeg when a direct streamUrl is available (SoundCloud), otherwise pipe through yt-dlp.
 async function createResource(track, seekSeconds = 0, volume = 100) {
   const seekArgs = seekSeconds > 0 ? ["-ss", String(seekSeconds)] : [];
-  const ytdlp = spawn(ytDlpPath, [
-    ...ytDlpBaseArgs,
-    "-f", "bestaudio/best",
-    "-o", "-",
-    track.url
-  ], { stdio: ["ignore", "pipe", "pipe"] });
-  const ffmpeg = spawn(ffmpegPath, [
-    "-i", "pipe:0",
-    ...seekArgs,
-    "-loglevel", "error",
-    "-f", "s16le",
-    "-ar", "48000",
-    "-ac", "2",
-    "pipe:1"
-  ]);
-
+  let ytdlp = null;
+  let ffmpeg;
   let closedByPlayer = false;
-  let ytdlpStderr = "";
-  ytdlp.stderr.on("data", (chunk) => {
-    ytdlpStderr += chunk.toString();
-  });
-  ytdlp.on("error", (error) => {
-    console.error("yt-dlp process error:", error.message);
-    if (!ffmpeg.stdin.destroyed) ffmpeg.stdin.destroy(error);
-  });
-  ytdlp.on("close", (code) => {
-    if (!closedByPlayer && code && code !== 0) {
-      console.error(`yt-dlp exited (${code}):`, ytdlpStderr.trim());
-    }
-  });
-  ffmpeg.stdin.on("error", () => {});
+
+  if (track.streamUrl) {
+    ffmpeg = spawn(ffmpegPath, [
+      "-reconnect", "1",
+      "-reconnect_streamed", "1",
+      "-reconnect_delay_max", "5",
+      ...seekArgs,
+      "-i", track.streamUrl,
+      "-loglevel", "error",
+      "-f", "s16le",
+      "-ar", "48000",
+      "-ac", "2",
+      "pipe:1"
+    ]);
+  } else {
+    ytdlp = spawn(ytDlpPath, [
+      ...ytDlpBaseArgs,
+      "-f", "bestaudio/best",
+      "-o", "-",
+      track.url
+    ], { stdio: ["ignore", "pipe", "pipe"] });
+    ffmpeg = spawn(ffmpegPath, [
+      "-i", "pipe:0",
+      ...seekArgs,
+      "-loglevel", "error",
+      "-f", "s16le",
+      "-ar", "48000",
+      "-ac", "2",
+      "pipe:1"
+    ]);
+
+    let ytdlpStderr = "";
+    ytdlp.stderr.on("data", (chunk) => {
+      ytdlpStderr += chunk.toString();
+    });
+    ytdlp.on("error", (error) => {
+      console.error("yt-dlp process error:", error.message);
+      if (!ffmpeg.stdin.destroyed) ffmpeg.stdin.destroy(error);
+    });
+    ytdlp.on("close", (code) => {
+      if (!closedByPlayer && code && code !== 0) {
+        console.error(`yt-dlp exited (${code}):`, ytdlpStderr.trim());
+      }
+    });
+    ffmpeg.stdin.on("error", () => {});
+    ytdlp.stdout.on("error", () => {});
+    ytdlp.stdout.pipe(ffmpeg.stdin);
+  }
+
   ffmpeg.stdout.on("error", () => {});
-  ytdlp.stdout.on("error", () => {});
   ffmpeg.stderr.on("data", (chunk) => {
     if (closedByPlayer) return;
     const msg = chunk.toString().trim();
@@ -350,15 +429,14 @@ async function createResource(track, seekSeconds = 0, volume = 100) {
   });
   ffmpeg.on("error", (error) => {
     console.error("ffmpeg process error:", error.message);
-    if (!ytdlp.killed) ytdlp.kill();
+    if (ytdlp && !ytdlp.killed) ytdlp.kill();
   });
   ffmpeg.stdout.on("close", () => {
     closedByPlayer = true;
     if (!ffmpeg.killed) ffmpeg.kill();
-    if (!ytdlp.killed) ytdlp.kill();
+    if (ytdlp && !ytdlp.killed) ytdlp.kill();
   });
 
-  ytdlp.stdout.pipe(ffmpeg.stdin);
   const resource = createAudioResource(ffmpeg.stdout, { inputType: StreamType.Raw, inlineVolume: true });
   resource.volume?.setVolume(volume / 100);
   return resource;
@@ -723,6 +801,7 @@ client.on("guildCreate", async (guild) => {
 
 client.on("error", (error) => console.error("Discord client error:", error));
 client.once("clientReady", async () => {
+  getSoundCloudClientId().catch((err) => console.warn("SoundCloud client_id prewarm skipped:", err.message));
   try {
     if (client.user.username !== BOT_NAME) {
       await client.user.setUsername(BOT_NAME).catch((err) => {
