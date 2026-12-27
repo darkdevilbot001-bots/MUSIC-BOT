@@ -4,6 +4,7 @@ const path = require('node:path');
 const https = require('node:https');
 const fs = require('node:fs');
 const YTDlpWrap = require('yt-dlp-wrap').default;
+const prepareCookieFile = require('./cookieFile');
 const searchMusic = require('./musicSearch');
 
 const queues = new Map();
@@ -19,26 +20,10 @@ const COOKIE_PATHS = [
 ];
 
 function ensureCookiesFile() {
-  // 1. Check for existing cookies.txt in known paths
-  for (const p of COOKIE_PATHS) {
-    if (fs.existsSync(p)) {
-      console.log(`[music] Using YouTube cookies from: ${p}`);
-      return p;
-    }
-  }
-  // 2. Fallback: write from YOUTUBE_COOKIES env var if set
-  const raw = process.env.YOUTUBE_COOKIES;
-  if (!raw) return null;
-  try {
-    const dest = path.resolve('tools', 'yt-cookies.txt');
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.writeFileSync(dest, raw.trim());
-    console.log('[music] YouTube cookies file written from YOUTUBE_COOKIES env var.');
-    return dest;
-  } catch (e) {
-    console.error('[music] Failed to write cookies file:', e.message);
-    return null;
-  }
+  const destination = path.resolve('tools', 'yt-cookies.runtime.txt');
+  const cookieFile = prepareCookieFile(COOKIE_PATHS, destination, process.env.YOUTUBE_COOKIES);
+  if (cookieFile) console.log('[music] YouTube cookies copied to writable runtime storage.');
+  return cookieFile;
 }
 
 function downloadFile(url, destPath) {

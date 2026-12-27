@@ -30,6 +30,6 @@ The recommended Render service is a **Background Worker**, which does not need a
 4. Optionally set the Web Service health check path to `/healthz`.
 5. Deploy and check the logs for `slash commands registered`.
 
-`YOUTUBE_COOKIES` and `YTDLP_PATH` are optional. To provide cookies as a Render Secret File, name it `cookies.txt`; the bot checks `/etc/secrets/cookies.txt` and the service root. Only use cookies you are authorized to use; never commit them or paste them into chat. The player downloads a Linux `yt-dlp` binary at runtime if one is not already present. Queue state resets when Render restarts the worker.
+`YOUTUBE_COOKIES` and `YTDLP_PATH` are optional. To provide cookies as a Render Secret File, name it `cookies.txt`; the bot checks `/etc/secrets/cookies.txt` and the service root, then copies the file to writable runtime storage because yt-dlp updates its cookie file. Only use cookies you are authorized to use; never commit them or paste them into chat. The player downloads a Linux `yt-dlp` binary at runtime if one is not already present. Queue state resets when Render restarts the worker.
 
 For local development, copy `.env.example` to `.env`, set `DISCORD_TOKEN`, then run `npm ci` and `npm start`.

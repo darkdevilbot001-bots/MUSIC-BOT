@@ -1,6 +1,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { normalizeYouTubeUrl } = require('../src/musicPlayer');
+const prepareCookieFile = require('../src/cookieFile');
 const searchMusic = require('../src/musicSearch');
 
 test('normalizes standard, short, and Shorts YouTube links for playback', () => {
@@ -57,4 +61,24 @@ test('music search falls back to SoundCloud when YouTube search fails', async ()
   );
   assert.deepEqual(searchCalls, ['youtube', 'soundcloud']);
   assert.equal(results[0].title, 'SoundCloud result');
+});
+
+test('copies secret cookies into writable runtime storage', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'music-cookie-test-'));
+  const source = path.join(directory, 'secret', 'cookies.txt');
+  const destination = path.join(directory, 'runtime', 'cookies.txt');
+  fs.mkdirSync(path.dirname(source), { recursive: true });
+  fs.writeFileSync(source, 'private-test-cookie');
+
+  try {
+    const staged = prepareCookieFile([source], destination);
+    assert.equal(staged, destination);
+    assert.notEqual(staged, source);
+    assert.equal(fs.readFileSync(staged, 'utf8'), 'private-test-cookie');
+
+    fs.writeFileSync(staged, 'yt-dlp-updated-cookie');
+    assert.equal(fs.readFileSync(source, 'utf8'), 'private-test-cookie');
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
 });
