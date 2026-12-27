@@ -24,6 +24,7 @@ import { fileURLToPath } from "node:url";
 import { config, validateConfig } from "./config.js";
 import { commands } from "./commands.js";
 import { resolveSearchTrack } from "./searchTrack.js";
+import { isValidNetscapeCookieFile } from "./youtubeCookies.js";
 
 validateConfig();
 
@@ -33,6 +34,7 @@ validateConfig();
 // yt-dlp can authenticate with YouTube (age-restricted / region-blocked content).
 let youtubeCookieFile = null;
 let ytCookieContent = config.youtubeCookies;
+const youtubeCookiesConfigured = Boolean(ytCookieContent || config.youtubeCookiesB64);
 if (!ytCookieContent && config.youtubeCookiesB64) {
   try {
     ytCookieContent = Buffer.from(config.youtubeCookiesB64, "base64").toString("utf8");
@@ -41,14 +43,18 @@ if (!ytCookieContent && config.youtubeCookiesB64) {
   }
 }
 if (ytCookieContent) {
-  try {
-    youtubeCookieFile = path.join(os.tmpdir(), `youtube-cookies-${process.pid}.txt`);
-    fs.writeFileSync(youtubeCookieFile, ytCookieContent, { mode: 0o600 });
-    console.log("YouTube cookies configured.");
-    process.once("exit", () => fs.rmSync(youtubeCookieFile, { force: true }));
-  } catch (err) {
-    console.warn("Could not write YouTube cookie file:", err.message);
-    youtubeCookieFile = null;
+  if (!isValidNetscapeCookieFile(ytCookieContent)) {
+    console.warn("YouTube cookies ignored: expected Netscape rows with seven tab-separated fields.");
+  } else {
+    try {
+      youtubeCookieFile = path.join(os.tmpdir(), `youtube-cookies-${process.pid}.txt`);
+      fs.writeFileSync(youtubeCookieFile, ytCookieContent, { mode: 0o600 });
+      console.log("YouTube cookies configured.");
+      process.once("exit", () => fs.rmSync(youtubeCookieFile, { force: true }));
+    } catch (err) {
+      console.warn("Could not write YouTube cookie file:", err.message);
+      youtubeCookieFile = null;
+    }
   }
 } else {
   console.log("No YouTube cookies configured (YOUTUBE_COOKIES_B64 / YOUTUBE_COOKIES) — YouTube playback may be limited.");
@@ -114,7 +120,7 @@ async function runYtDlp(args) {
     proc.stderr.on("data", (d) => { err += d.toString(); });
     proc.on("close", (code) => {
       if (code === 0) resolve({ stdout: out, stderr: err });
-      else reject(new Error(`yt-dlp exited ${code}: ${(err || out).trim().slice(0, 600)}`));
+      else reject(new Error(`yt-dlp exited with code ${code}`));
     });
     proc.on("error", reject);
   });
@@ -362,7 +368,7 @@ async function resolveTrack(query) {
       ? await resolveSoundCloudWithFallback(query)
       : await resolveSearchTrack(
         query,
-        Boolean(youtubeCookieFile),
+        youtubeCookiesConfigured,
         resolveYouTube,
         resolveSoundCloudWithFallback
       );

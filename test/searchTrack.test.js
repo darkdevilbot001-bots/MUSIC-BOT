@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { resolveSearchTrack } from "../src/searchTrack.js";
+import { isValidNetscapeCookieFile } from "../src/youtubeCookies.js";
 
 test("search prefers YouTube when cookies are configured", async () => {
   const track = { title: "Song", source: "youtube" };
@@ -62,4 +63,22 @@ test("search falls back to SoundCloud when YouTube resolution fails", async () =
   } finally {
     console.warn = originalWarn;
   }
+});
+
+test("cookie validator accepts tab-separated Netscape rows", () => {
+  const cookies = [
+    "# Netscape HTTP Cookie File",
+    ".youtube.com\tTRUE\t/\tTRUE\t2000000000\tPREF\tvalue"
+  ].join("\n");
+
+  assert.equal(isValidNetscapeCookieFile(cookies), true);
+});
+
+test("cookie validator rejects space-separated rows", () => {
+  const cookies = [
+    "# Netscape HTTP Cookie File",
+    ".youtube.com TRUE / TRUE 2000000000 PREF value"
+  ].join("\n");
+
+  assert.equal(isValidNetscapeCookieFile(cookies), false);
 });
