@@ -1,0 +1,67 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const media = require('../src/media');
+
+const track = title => ({
+  info: {
+    title,
+    uri: `https://soundcloud.com/test/${encodeURIComponent(title)}`,
+    duration: 180_000
+  },
+  userData: {}
+});
+
+test('text searches prefer SoundCloud for tracks and fall back to YouTube when empty', async () => {
+  const calls = [];
+  const player = {
+    async search(query) {
+      calls.push(query.source);
+      if (query.source === 'scsearch') return { tracks: [] };
+      return { tracks: [track('YouTube result')] };
+    }
+  };
+
+  const result = await media.getTrack('unique fallback query 2026', { username: 'tester' }, player);
+
+  assert.deepEqual(calls, ['scsearch', 'ytsearch']);
+  assert.equal(result.info.title, 'YouTube result');
+  assert.equal(result.userData.requesterName, 'tester');
+});
+
+test('text searches use SoundCloud without requesting YouTube when it has a result', async () => {
+  const calls = [];
+  const player = {
+    async search(query) {
+      calls.push(query.source);
+      return { tracks: query.source === 'scsearch' ? [track('SoundCloud result')] : [] };
+    }
+  };
+
+  const result = await media.getTrack('unique soundcloud query 2026', { username: 'tester' }, player);
+
+  assert.deepEqual(calls, ['scsearch']);
+  assert.equal(result.info.title, 'SoundCloud result');
+});
+
+test('autoplay searches SoundCloud first and excludes previously played tracks', async () => {
+  const calls = [];
+  const player = {
+    async search(query) {
+      calls.push(query.source);
+      return {
+        tracks: query.source === 'scsearch'
+          ? [track('Already played'), track('New related track')]
+          : []
+      };
+    }
+  };
+
+  const next = await media.getRelated(
+    { info: { title: 'Seed song', author: 'Artist' } },
+    [{ title: 'Already played' }],
+    player
+  );
+
+  assert.deepEqual(calls, ['scsearch']);
+  assert.equal(next.info.title, 'New related track');
+});

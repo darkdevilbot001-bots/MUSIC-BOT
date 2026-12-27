@@ -28,9 +28,25 @@ async function spotifySearch(link) {
 }
 
 async function search(query, requester, player) {
-  const result = await player.search(query, requester, true);
-  if (!result.tracks?.length) throw new Error('No matching song found. Try a different title or link.');
-  return result;
+  if (typeof query === 'string') {
+    const result = await player.search(query, requester, true);
+    if (!result.tracks?.length) throw new Error('No matching song found. Try a different title or link.');
+    return result;
+  }
+
+  const sources = query.source ? [query.source] : ['scsearch', 'ytsearch'];
+  const failures = [];
+  for (const source of sources) {
+    try {
+      const result = await player.search({ ...query, source }, requester);
+      if (result.tracks?.length) return result;
+      failures.push(`${source} found no matches`);
+    } catch (err) {
+      failures.push(`${source}: ${err.message}`);
+      console.warn(`[search] ${source} search failed; trying the next source: ${err.message}`);
+    }
+  }
+  throw new Error(`No matching song found. ${failures.join('; ')}`);
 }
 
 async function getTrack(query, requester, player) {
@@ -41,10 +57,10 @@ async function getTrack(query, requester, player) {
   }
 
   const target = /^https?:\/\/open\.spotify\.com\//i.test(query)
-    ? { query: await spotifySearch(query), source: 'ytsearch' }
+    ? { query: await spotifySearch(query) }
     : /^https?:\/\//i.test(query)
       ? query
-      : { query, source: 'ytsearch' };
+      : { query };
   const result = await search(target, requester, player);
   const track = result.tracks[0];
   track.userData = {
@@ -64,7 +80,7 @@ async function getRelated(seed, history, player) {
   const info = seed?.info;
   if (!info?.title) return null;
   const query = [info.title, info.author].filter(Boolean).join(' ');
-  const result = await search({ query, source: 'ytsearch' }, { username: 'Autoplay' }, player);
+  const result = await search({ query }, { username: 'Autoplay' }, player);
   const played = new Set(history.map(track => songKey(track.title)));
   return result.tracks.find(track => track.info?.title
     && !played.has(songKey(track.info.title))
