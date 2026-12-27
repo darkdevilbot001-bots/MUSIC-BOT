@@ -3,7 +3,7 @@ import { SlashCommandBuilder } from "discord.js";
 export const commands = [
   new SlashCommandBuilder()
     .setName("play")
-    .setDescription("Play or queue a song")
+    .setDescription("Search YouTube or play a YouTube URL")
     .addStringOption((option) => option.setName("query").setDescription("Song name or URL").setRequired(true)),
   new SlashCommandBuilder().setName("join").setDescription("Join your current voice channel"),
   new SlashCommandBuilder().setName("leave").setDescription("Leave the voice channel and clear the queue"),

@@ -8,6 +8,7 @@ import {
   VoiceConnectionStatus,
   createAudioPlayer,
   createAudioResource,
+  demuxProbe,
   joinVoiceChannel,
   entersState,
   StreamType
@@ -23,7 +24,6 @@ import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { config, validateConfig } from "./config.js";
 import { commands } from "./commands.js";
-import { resolveSearchTrack } from "./searchTrack.js";
 import { isValidNetscapeCookieFile } from "./youtubeCookies.js";
 
 validateConfig();
@@ -44,7 +44,7 @@ if (!ytCookieContent && config.youtubeCookiesB64) {
 }
 if (ytCookieContent) {
   if (!isValidNetscapeCookieFile(ytCookieContent)) {
-    console.warn("YouTube cookies ignored: expected Netscape rows with seven tab-separated fields.");
+    console.warn("YouTube cookies ignored: export a current Netscape cookie file with seven tab-separated fields.");
   } else {
     try {
       youtubeCookieFile = path.join(os.tmpdir(), `youtube-cookies-${process.pid}.txt`);
@@ -236,104 +236,71 @@ const controls = (state) => {
   ];
 };
 
-const trackCache = new Map();
-let scClientId = null;
-
-async function getSoundCloudClientId(forceRefresh = false) {
-  if (scClientId && !forceRefresh) return scClientId;
-  const html = await fetch("https://soundcloud.com/").then((r) => r.text());
-  const scripts = [...html.matchAll(/src="(https:\/\/a-v2\.sndcdn\.com\/assets\/[^"]+\.js)"/g)].map((m) => m[1]);
-  for (const scriptUrl of scripts.slice(-4)) {
-    const js = await fetch(scriptUrl).then((r) => r.text());
-    const match = js.match(/client_id:"([a-zA-Z0-9]{20,40})"/);
-    if (match) {
-      scClientId = match[1];
-      return scClientId;
-    }
-  }
-  throw new Error("Could not resolve SoundCloud client_id");
-}
-
-// Fast SoundCloud API v2 search (<1s) returning metadata and a direct ffmpeg-playable stream URL.
-async function resolveSoundCloud(query) {
-  let cid = await getSoundCloudClientId();
-  let res = await fetch(`https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(query)}&limit=5&client_id=${cid}`);
-  if (res.status === 401 || res.status === 403) {
-    cid = await getSoundCloudClientId(true);
-    res = await fetch(`https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(query)}&limit=5&client_id=${cid}`);
-  }
-  if (!res.ok) throw new Error(`SoundCloud search HTTP ${res.status}`);
-  const data = await res.json();
-  const candidates = (data.collection || []).filter((t) => t?.media?.transcodings?.length && !t.snipped);
-  const track = candidates[0] || (data.collection || []).find((t) => t?.media?.transcodings?.length);
-  if (!track) throw new Error("No track found on SoundCloud");
-
-  const usable = (track.media?.transcodings || []).filter(
-    (x) => x?.url && !String(x.format?.protocol || "").includes("encrypted")
-  );
-  const transcoding =
-    usable.find((x) => x.format?.protocol === "progressive") ||
-    usable.find((x) => x.format?.protocol === "hls") ||
-    usable[0];
-  let streamUrl = null;
-  if (transcoding?.url) {
-    const streamRes = await fetch(`${transcoding.url}?client_id=${cid}`);
-    if (streamRes.ok) {
-      const streamData = await streamRes.json();
-      streamUrl = streamData?.url || null;
-    }
-  }
-
-  return {
-    title: track.title || "Unknown title",
-    author: track.user?.username || "Unknown",
-    url: track.permalink_url,
-    streamUrl,
-    duration: Math.round((track.duration || 0) / 1000),
-    thumbnail: track.artwork_url ? track.artwork_url.replace("-large.", "-t500x500.") : null
-  };
-}
-
 const YOUTUBE_URL_RE = /(?:youtube\.com\/(?:watch\?.*v=|playlist\?|shorts\/|embed\/)|youtu\.be\/|youtube-nocookie\.com)/i;
 
-// Resolve YouTube metadata + a direct audio stream URL using yt-dlp with cookies (if configured).
-async function resolveYouTube(query) {
-  const args = [
-    "--no-warnings",
-    "--no-check-certificates",
-    "--no-playlist",
-    "--dump-single-json",
-    "-f", "bestaudio[ext=m4a]/bestaudio/best"
-  ];
-  if (youtubeCookieFile) {
-    args.push("--cookies", youtubeCookieFile);
-  }
-  args.push(query);
-
-  const { stdout } = await runYtDlp(args);
-  let info;
-  try {
-    info = JSON.parse(stdout.trim().split("\n")[0]);
-  } catch (err) {
-    throw new Error(`yt-dlp returned invalid JSON: ${err.message}`);
-  }
-  if (!info.url) {
-    throw new Error("yt-dlp did not return a playable audio URL");
-  }
-
-  return {
-    title: info.title || "Unknown title",
-    author: info.uploader || info.artist || info.channel || "Unknown",
-    url: info.webpage_url || query,
-    streamUrl: info.url || null,
-    duration: info.duration ? Math.round(info.duration) : 0,
-    thumbnail: info.thumbnail || null,
-    source: "youtube",
-    youtubeUrl: info.webpage_url || query
-  };
+function getSafeYouTubeHeaders(headers = {}) {
+  const allowed = new Set(["accept", "accept-language", "referer", "user-agent"]);
+  return Object.fromEntries(
+    Object.entries(headers).filter(([name]) => allowed.has(name.toLowerCase()))
+  );
 }
 
-// Resolve track metadata; use fast SoundCloud API (<1s) when YouTube cookies aren't set on cloud hosts.
+const YOUTUBE_PLAYER_CLIENTS = [
+  "android_vr",
+  "tv",
+  "ios",
+  "web_embedded",
+  "android_music",
+  "tv_embedded",
+  "web_safari",
+  "mweb"
+];
+
+// Resolve YouTube metadata + a direct audio stream URL using yt-dlp.
+async function resolveYouTube(query) {
+  if (youtubeCookiesConfigured && !youtubeCookieFile) {
+    throw new Error("The configured YouTube cookies are invalid or expired; replace them with a valid Netscape cookie file.");
+  }
+
+  let lastError;
+  for (const playerClient of YOUTUBE_PLAYER_CLIENTS) {
+    const args = [
+      "--no-warnings",
+      "--no-playlist",
+      "--dump-single-json",
+      "--socket-timeout", "15",
+      "--extractor-args", `youtube:player_client=${playerClient}`,
+      "-f", "bestaudio[ext=m4a]/bestaudio/best"
+    ];
+    if (youtubeCookieFile) args.push("--cookies", youtubeCookieFile);
+    args.push(query);
+
+    try {
+      const { stdout } = await runYtDlp(args);
+      const info = JSON.parse(stdout.trim().split("\n")[0]);
+      if (!info.url) throw new Error("yt-dlp did not return a playable audio URL");
+
+      return {
+        title: info.title || "Unknown title",
+        author: info.uploader || info.artist || info.channel || "Unknown",
+        url: info.webpage_url || query,
+        streamUrl: info.url,
+        streamHeaders: getSafeYouTubeHeaders(info.http_headers),
+        duration: info.duration ? Math.round(info.duration) : 0,
+        thumbnail: info.thumbnail || null,
+        source: "youtube",
+        youtubeUrl: info.webpage_url || query
+      };
+    } catch (error) {
+      lastError = error;
+      console.warn(`YouTube extraction with ${playerClient} failed: ${error.message}`);
+    }
+  }
+
+  throw new Error(`All YouTube player clients failed: ${lastError?.message || "no stream was returned"}`);
+}
+
+const trackCache = new Map();
 async function resolveTrack(query) {
   const cacheKey = query.trim().toLowerCase();
   const cached = trackCache.get(cacheKey);
@@ -342,41 +309,13 @@ async function resolveTrack(query) {
   }
   const isUrl = /^https?:\/\//i.test(query);
   const isYouTubeUrl = isUrl && YOUTUBE_URL_RE.test(query);
-
-
-  // YouTube URLs go straight to yt-dlp (authenticated with cookies when provided).
-  if (isYouTubeUrl) {
-    try {
-      const resolved = await resolveYouTube(query);
-      trackCache.set(cacheKey, { track: resolved, expiresAt: Date.now() + 5 * 60_000 });
-      return { ...resolved };
-    } catch (err) {
-      throw new Error(`YouTube resolve failed: ${err.message}`);
-    }
+  if (isUrl && !isYouTubeUrl) {
+    throw new Error("Only YouTube URLs and YouTube search queries are supported.");
   }
 
-  try {
-    const resolveSoundCloudWithFallback = async (searchQuery) => {
-      try {
-        return await resolveSoundCloud(searchQuery);
-      } catch (err) {
-        console.warn("SoundCloud fast lookup missed:", err.message);
-        throw err;
-      }
-    };
-    const resolved = isUrl
-      ? await resolveSoundCloudWithFallback(query)
-      : await resolveSearchTrack(
-        query,
-        youtubeCookiesConfigured,
-        resolveYouTube,
-        resolveSoundCloudWithFallback
-      );
-    trackCache.set(cacheKey, { track: resolved, expiresAt: Date.now() + 5 * 60_000 });
-    return { ...resolved };
-  } catch (err) {
-    throw new Error(`No track found on SoundCloud or YouTube: ${err.message}`);
-  }
+  const resolved = await resolveYouTube(isYouTubeUrl ? query : `ytsearch1:${query}`);
+  trackCache.set(cacheKey, { track: resolved, expiresAt: Date.now() + 5 * 60_000 });
+  return { ...resolved };
 }
 
 function stopProgressTimer(state) {
@@ -399,43 +338,47 @@ function startProgressTimer(state) {
   }, 5_000);
 }
 
-// Extract up to 50 tracks from a SoundCloud playlist URL for fast loading.
+// Load playlist metadata; audio URLs are resolved when each queued video starts.
 async function resolvePlaylist(url) {
-  const cid = await getSoundCloudClientId();
-  let res = await fetch(`https://api-v2.soundcloud.com/playlists/${new URL(url).path.replace('/', '')}?client_id=${cid}&limit=50`);
-  if (res.status === 401 || res.status === 403) {
-    cid = await getSoundCloudClientId(true);
-    res = await fetch(`https://api-v2.soundcloud.com/playlists/${new URL(url).path.replace('/', '')}?client_id=${cid}&limit=50`);
+  if (!YOUTUBE_URL_RE.test(url)) throw new Error("Only YouTube playlist URLs are supported.");
+  if (youtubeCookiesConfigured && !youtubeCookieFile) {
+    throw new Error("The configured YouTube cookies are invalid or expired; replace them with a valid Netscape cookie file.");
   }
-  if (!res.ok) throw new Error(`SoundCloud playlist HTTP ${res.status}`);
-  const data = await res.json();
-  const tracks = (data.tracks || []).filter((t) => t?.media?.transcodings?.length && !t.snipped);
-  if (!tracks.length) throw new Error("No tracks found in SoundCloud playlist");
-  return tracks.map(async (track) => {
-    const usable = (track.media?.transcodings || []).filter(
-      (x) => x?.url && !String(x.format?.protocol || "").includes("encrypted")
-    );
-    const transcoding =
-      usable.find((x) => x.format?.protocol === "progressive") ||
-      usable.find((x) => x.format?.protocol === "hls") ||
-      usable[0];
-    let streamUrl = null;
-    if (transcoding?.url) {
-      const streamRes = await fetch(`${transcoding.url}?client_id=${cid}`);
-      if (streamRes.ok) {
-        const streamData = await streamRes.json();
-        streamUrl = streamData?.url || null;
-      }
-    }
-    return {
-      title: track.title || "Unknown title",
-      author: track.user?.username || "Unknown",
-      url: track.permalink_url,
-      streamUrl,
-      duration: Math.round((track.duration || 0) / 1000),
-      thumbnail: track.artwork_url ? track.artwork_url.replace("-large.", "-t500x500.") : null
-    };
+
+  const args = ["--flat-playlist", "--dump-single-json", "--no-warnings", "--socket-timeout", "15"];
+  if (youtubeCookieFile) args.push("--cookies", youtubeCookieFile);
+  args.push(url);
+
+  const { stdout } = await runYtDlp(args);
+  let playlist;
+  try {
+    playlist = JSON.parse(stdout.trim().split("\n")[0]);
+  } catch (error) {
+    throw new Error(`yt-dlp returned invalid playlist data: ${error.message}`);
+  }
+
+  const tracks = (playlist.entries || []).flatMap((entry) => {
+    const videoUrl = entry.webpage_url ||
+      (entry.url?.startsWith("http")
+        ? entry.url
+        : entry.id || entry.url
+          ? `https://www.youtube.com/watch?v=${entry.id || entry.url}`
+          : null);
+    if (!videoUrl) return [];
+    return [{
+      title: entry.title || "Unknown title",
+      author: entry.uploader || entry.channel || "Unknown",
+      url: videoUrl,
+      youtubeUrl: videoUrl,
+      streamUrl: null,
+      streamHeaders: {},
+      duration: entry.duration ? Math.round(entry.duration) : 0,
+      thumbnail: entry.thumbnails?.[0]?.url || null,
+      source: "youtube"
+    }];
   });
+  if (!tracks.length) throw new Error("No playable videos found in the YouTube playlist.");
+  return tracks;
 }
 
 function getState(guildId) {
@@ -500,34 +443,56 @@ function getState(guildId) {
   return state;
 }
 
-// Stream directly via ffmpeg from a direct stream URL (SoundCloud free sources or YouTube
-// audio extracted with yt-dlp + cookies). Throws if no stream URL is available.
+// Use the extracted YouTube stream directly; FFmpeg is needed only for seeking.
 async function createResource(track, seekSeconds = 0, volume = 100) {
-  const seekArgs = seekSeconds > 0 ? ["-ss", String(seekSeconds)] : [];
-  let ffmpeg;
-
   if (!track.streamUrl) {
-    throw new Error("No stream URL available - only SoundCloud free sources and YouTube (with cookies) are supported");
+    throw new Error("No YouTube audio stream URL is available.");
   }
 
-  ffmpeg = spawn(ffmpegPath, [
+  if (seekSeconds <= 0) {
+    let response;
+    try {
+      response = await fetch(track.streamUrl, {
+        headers: { "User-Agent": "Mozilla/5.0", ...track.streamHeaders },
+        signal: AbortSignal.timeout(20_000)
+      });
+    } catch (error) {
+      throw new Error(`Could not fetch YouTube audio stream: ${error.message}`);
+    }
+    if (!response.ok || !response.body) {
+      throw new Error(`YouTube audio stream returned HTTP ${response.status}.`);
+    }
+
+    const probe = await demuxProbe(Readable.fromWeb(response.body));
+    const resource = createAudioResource(probe.stream, { inputType: probe.type, inlineVolume: true });
+    resource.volume?.setVolume(volume / 100);
+    return resource;
+  }
+
+  const streamHeaders = Object.entries(track.streamHeaders || {})
+    .filter(([name]) => name.toLowerCase() !== "user-agent")
+    .map(([name, value]) => `${name}: ${value}\r\n`)
+    .join("");
+  const ffmpegArgs = [
     "-reconnect", "1",
     "-reconnect_streamed", "1",
     "-reconnect_delay_max", "5",
-    "-user_agent", "Mozilla/5.0",
-    ...seekArgs,
+    "-user_agent", track.streamHeaders?.["User-Agent"] || "Mozilla/5.0",
+    "-ss", String(seekSeconds),
+    ...(streamHeaders ? ["-headers", streamHeaders] : []),
     "-i", track.streamUrl,
     "-loglevel", "error",
     "-f", "s16le",
     "-ar", "48000",
     "-ac", "2",
     "pipe:1"
-  ]);
+  ];
+  const ffmpeg = spawn(ffmpegPath, ffmpegArgs);
 
   ffmpeg.stdout.on("error", () => {});
   ffmpeg.stderr.on("data", (chunk) => {
     const msg = chunk.toString().trim();
-    if (msg) console.error("ffmpeg error:", msg);
+    if (msg) console.error("ffmpeg error:", msg.replace(/https?:\/\/\S+/g, "[stream URL]"));
   });
   ffmpeg.on("error", (error) => {
     console.error("ffmpeg process error:", error.message);
@@ -605,20 +570,25 @@ async function playNext(guildId, forcedTrack, seekSeconds = 0) {
     stopProgressTimer(state);
     return;
   }
-  const track = state.queue.shift();
+  let track = state.queue.shift();
   state.current = track;
   state.seekOffset = seekSeconds;
   try {
-    const srcLabel = track.source === "youtube" ? "YouTube" : "SoundCloud";
-    console.log(`Playing [${srcLabel}] ${track.title} (seek=${seekSeconds}s)`);
+    if (!track.streamUrl) {
+      track = await resolveYouTube(track.youtubeUrl || track.url);
+      state.current = track;
+    }
+    console.log(`Playing [YouTube] ${track.title} (seek=${seekSeconds}s)`);
     const resource = await createResource(track, seekSeconds, state.volume);
     state.currentResource = resource;
     state.audioPlayer.play(resource);
     startProgressTimer(state);
   } catch (error) {
+    state.current = null;
     console.error("Playback failed:", error);
     const channel = client.channels.cache.get(state.textId);
     channel?.send({ content: `Could not play **${track.title}**: ${error.message}` }).catch(() => {});
+    if (state.queue.length) await playNext(guildId);
   }
 }
 
@@ -887,7 +857,6 @@ client.on("guildCreate", async (guild) => {
 
 client.on("error", (error) => console.error("Discord client error:", error));
 client.once("clientReady", async () => {
-  getSoundCloudClientId().catch((err) => console.warn("SoundCloud client_id prewarm skipped:", err.message));
   try {
     await client.application.fetch();
     const fetched = await client.application.emojis.fetch();

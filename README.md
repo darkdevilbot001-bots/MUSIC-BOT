@@ -1,6 +1,6 @@
 # Open-Source Discord Direct-Voice Music Player
 
-This build uses Discord.js, `@discordjs/voice`, yt-dlp, and bundled FFmpeg. It has no Lavalink or Jamendo integration.
+This build uses Discord.js, `@discordjs/voice`, yt-dlp, and bundled FFmpeg for YouTube-only playback. It has no Lavalink, SoundCloud, or Jamendo integration.
 
 ## Requirements
 
@@ -18,7 +18,7 @@ This build uses Discord.js, `@discordjs/voice`, yt-dlp, and bundled FFmpeg. It h
 6. Run `npm run deploy`.
 7. Run `npm start`.
 
-The bot uses a platform-matched yt-dlp binary from `bin/` when available, or downloads it on first YouTube playback (to the system temp directory), and uses `ffmpeg-static`. On Render, set `YOUTUBE_COOKIES_B64` to the base64-encoded Netscape cookie file if YouTube requires authentication. Keep cookies private and rotate them if exposed.
+The bot uses a platform-matched yt-dlp binary from `bin/` when available, or downloads it on first YouTube playback (to the system temp directory), and uses `ffmpeg-static`. On Render, set `YOUTUBE_COOKIES_B64` to the base64-encoded, unexpired Netscape cookie file if YouTube requires authentication. Cookie rows must have seven tab-separated fields. Keep cookies private and rotate them if exposed.
 
 ## Commands
 
@@ -34,4 +34,4 @@ Set `DISCORD_GUILD_ID` for immediate guild-command testing. Leave it empty for g
 
 ## Source limitations
 
-This is not a guarantee that every provider or copyrighted track can be played. yt-dlp/provider extraction can fail due to regions, age restrictions, anti-bot measures, provider changes, unavailable tracks, or terms. Direct playback should be used only for content you are authorized to access or distribute.
+YouTube extraction can fail due to regions, authentication, provider changes, unavailable tracks, or terms. Direct playback should be used only for content you are authorized to access or distribute.
