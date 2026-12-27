@@ -1,6 +1,6 @@
 # Internet Archive Discord Music Bot
 
-A music-only Discord bot that searches and streams licensed audio from the Internet Archive. It does not use YouTube, cookies, yt-dlp, or a provider API key.
+A music-only Discord bot that searches and streams licensed audio from the Internet Archive.
 
 ## Requirements and setup
 
@@ -16,7 +16,7 @@ Slash commands sync to the bot's current servers at startup. `npm run deploy` ca
 
 ## Render
 
-Set `DISCORD_TOKEN` and `DISCORD_CLIENT_ID`. No cookies, provider API key, or yt-dlp setup is required. Render supplies `PORT` for the health check.
+Set `DISCORD_TOKEN` and `DISCORD_CLIENT_ID`. No music-provider API key is required. Render supplies `PORT` for the health check.
 
 ## Music source and commands
 
