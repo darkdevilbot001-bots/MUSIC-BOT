@@ -15,9 +15,6 @@ import {
 import { spawn } from "node:child_process";
 import http from "node:http";
 import ffmpegPath from "ffmpeg-static";
-import YTDlpWrap from "yt-dlp-wrap";
-import { existsSync } from "node:fs";
-import { chmod, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { config, validateConfig } from "./config.js";
 import { commands } from "./commands.js";
@@ -39,38 +36,7 @@ if (process.env.PORT) {
 
 const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates]
-});
-
-const ytDlpPath = path.resolve("bin", process.platform === "win32" ? "yt-dlp.exe" : "yt-dlp");
-await mkdir(path.dirname(ytDlpPath), { recursive: true });
-if (!existsSync(ytDlpPath)) {
-  const fileName = process.platform === "win32" ? "yt-dlp.exe" : "yt-dlp";
-  const downloadUrl = `https://github.com/yt-dlp/yt-dlp/releases/latest/download/${fileName}`;
-  console.log(`Downloading ${fileName} from GitHub releases...`);
-  const res = await fetch(downloadUrl);
-  if (!res.ok) throw new Error(`Failed to download ${fileName}: HTTP ${res.status}`);
-  await writeFile(ytDlpPath, Buffer.from(await res.arrayBuffer()));
-}
-if (process.platform !== "win32") {
-  await chmod(ytDlpPath, 0o755);
-}
-const ytDlp = new YTDlpWrap.default(ytDlpPath);
-const cookiesPath = path.resolve("bin", "cookies.txt");
-const rawCookies = process.env.YOUTUBE_COOKIES_B64
-  ? Buffer.from(process.env.YOUTUBE_COOKIES_B64, "base64").toString("utf8")
-  : process.env.YOUTUBE_COOKIES;
-if (rawCookies?.trim()) {
-  await writeFile(cookiesPath, rawCookies.trim() + "\n", "utf8");
-  console.log("Loaded YouTube cookies for yt-dlp.");
-}
-const hasYoutubeCookies = existsSync(cookiesPath);
-const ytDlpBaseArgs = [
-  "--js-runtimes", `node:${process.execPath}`,
-  "--no-playlist",
-  ...(hasYoutubeCookies
-    ? ["--cookies", cookiesPath]
-    : ["--extractor-args", "youtube:player_client=android_vr,ios"])
-];
+]);
 
 const players = new Map();
 const formatTime = (seconds = 0) => {
@@ -193,10 +159,17 @@ async function resolveSoundCloud(query) {
   }
   if (!res.ok) throw new Error(`SoundCloud search HTTP ${res.status}`);
   const data = await res.json();
-  const track = (data.collection || []).find((t) => t?.media?.transcodings?.length) || data.collection?.[0];
+  const candidates = (data.collection || []).filter((t) => t?.media?.transcodings?.length && !t.snipped);
+  const track = candidates[0] || (data.collection || []).find((t) => t?.media?.transcodings?.length);
   if (!track) throw new Error("No track found on SoundCloud");
 
-  const transcoding = track.media?.transcodings?.find((x) => x.format?.protocol === "progressive") || track.media?.transcodings?.[0];
+  const usable = (track.media?.transcodings || []).filter(
+    (x) => x?.url && !String(x.format?.protocol || "").includes("encrypted")
+  );
+  const transcoding =
+    usable.find((x) => x.format?.protocol === "progressive") ||
+    usable.find((x) => x.format?.protocol === "hls") ||
+    usable[0];
   let streamUrl = null;
   if (transcoding?.url) {
     const streamRes = await fetch(`${transcoding.url}?client_id=${cid}`);
@@ -225,49 +198,25 @@ async function resolveTrack(query) {
   }
   const isUrl = /^https?:\/\//i.test(query);
 
-  if (!isUrl && !hasYoutubeCookies) {
-    try {
-      const resolved = await resolveSoundCloud(query);
-      trackCache.set(cacheKey, { track: resolved, expiresAt: Date.now() + 5 * 60_000 });
-      return { ...resolved };
-    } catch (err) {
-      console.warn("SoundCloud fast lookup missed:", err.message);
-    }
+  // Only use SoundCloud for free source audio - no YouTube
+  try {
+    const resolved = await resolveSoundCloud(query);
+    trackCache.set(cacheKey, { track: resolved, expiresAt: Date.now() + 5 * 60_000 });
+    return { ...resolved };
+  } catch (err) {
+    console.warn("SoundCloud fast lookup missed:", err.message);
   }
 
-  const candidates = isUrl ? [query] : [`ytsearch1:${query}`, `scsearch1:${query}`];
-  let lastError = null;
-
-  for (const input of candidates) {
-    try {
-      const stdout = await ytDlp.execPromise([
-        ...ytDlpBaseArgs,
-        "-f", "bestaudio/best",
-        "--no-warnings",
-        "--skip-download",
-        "--dump-single-json",
-        input
-      ]);
-      const data = JSON.parse(stdout);
-      const entries = data.entries || [data];
-      const track = entries.find((entry) => entry?.webpage_url || entry?.url);
-      if (!track) throw new Error("No track found");
-      const pageUrl = track.webpage_url || track.original_url || track.url;
-      const resolved = {
-        title: track.title || "Unknown title",
-        author: track.channel || track.uploader || "Unknown",
-        url: pageUrl,
-        streamUrl: null,
-        duration: track.duration || 0,
-        thumbnail: track.thumbnail || track.thumbnails?.at(-1)?.url
-      };
-      trackCache.set(cacheKey, { track: resolved, expiresAt: Date.now() + 5 * 60_000 });
-      return { ...resolved };
-    } catch (error) {
-      lastError = error;
-    }
+  // If SoundCloud fails and it's a URL, re-throw; if search, try again
+  if (isUrl) throw new Error("No track found on SoundCloud");
+  try {
+    const resolved = await resolveSoundCloud(`scsearch1:${query}`);
+    trackCache.set(cacheKey, { track: resolved, expiresAt: Date.now() + 5 * 60_000 });
+    return { ...resolved };
+  } catch (err2) {
+    console.warn("SoundCloud search also failed:", err2.message);
   }
-  throw lastError || new Error("No track found");
+  throw new Error("No track found on SoundCloud");
 }
 
 function stopProgressTimer(state) {
@@ -290,27 +239,43 @@ function startProgressTimer(state) {
   }, 5_000);
 }
 
-// Extract up to 50 tracks from a YouTube playlist URL using flat-playlist for fast loading.
+// Extract up to 50 tracks from a SoundCloud playlist URL for fast loading.
 async function resolvePlaylist(url) {
-  const stdout = await ytDlp.execPromise([
-    "--js-runtimes", `node:${process.execPath}`,
-    "--flat-playlist",
-    "--playlist-end", "50",
-    "--no-warnings",
-    "--skip-download",
-    "--dump-single-json",
-    url
-  ]);
-  const data = JSON.parse(stdout);
-  const entries = (data.entries || []).filter((entry) => entry?.url || entry?.id);
-  if (!entries.length) throw new Error("No tracks found in playlist");
-  return entries.map((entry) => ({
-    title: entry.title || "Unknown title",
-    author: entry.channel || entry.uploader || data.uploader || "Unknown",
-    url: entry.webpage_url || (entry.url?.startsWith("http") ? entry.url : `https://www.youtube.com/watch?v=${entry.id}`),
-    duration: entry.duration || 0,
-    thumbnail: entry.thumbnail || entry.thumbnails?.at(-1)?.url || null
-  }));
+  const cid = await getSoundCloudClientId();
+  let res = await fetch(`https://api-v2.soundcloud.com/playlists/${new URL(url).path.replace('/', '')}?client_id=${cid}&limit=50`);
+  if (res.status === 401 || res.status === 403) {
+    cid = await getSoundCloudClientId(true);
+    res = await fetch(`https://api-v2.soundcloud.com/playlists/${new URL(url).path.replace('/', '')}?client_id=${cid}&limit=50`);
+  }
+  if (!res.ok) throw new Error(`SoundCloud playlist HTTP ${res.status}`);
+  const data = await res.json();
+  const tracks = (data.tracks || []).filter((t) => t?.media?.transcodings?.length && !t.snipped);
+  if (!tracks.length) throw new Error("No tracks found in SoundCloud playlist");
+  return tracks.map((track) => {
+    const usable = (track.media?.transcodings || []).filter(
+      (x) => x?.url && !String(x.format?.protocol || "").includes("encrypted")
+    );
+    const transcoding =
+      usable.find((x) => x.format?.protocol === "progressive") ||
+      usable.find((x) => x.format?.protocol === "hls") ||
+      usable[0];
+    let streamUrl = null;
+    if (transcoding?.url) {
+      const streamRes = await fetch(`${transcoding.url}?client_id=${cid}`);
+      if (streamRes.ok) {
+        const streamData = await streamRes.json();
+        streamUrl = streamData?.url || null;
+      }
+    }
+    return {
+      title: track.title || "Unknown title",
+      author: track.user?.username || "Unknown",
+      url: track.permalink_url,
+      streamUrl,
+      duration: Math.round((track.duration || 0) / 1000),
+      thumbnail: track.artwork_url ? track.artwork_url.replace("-large.", "-t500x500.") : null
+    };
+  });
 }
 
 function getState(guildId) {
@@ -364,81 +329,50 @@ function getState(guildId) {
         flags: MessageFlags.IsComponentsV2
       }).catch(() => {});
     });
+    state.audioPlayer.on("stateChange", (oldState, newState) => {
+      if (oldState.status !== newState.status) {
+        console.log(`AudioPlayer [${guildId}]: ${oldState.status} -> ${newState.status}`);
+      }
+    });
     state.audioPlayer.on("error", (error) => console.error("Audio player error:", error));
     players.set(guildId, state);
   }
   return state;
 }
 
-// Stream directly via ffmpeg when a direct streamUrl is available (SoundCloud), otherwise pipe through yt-dlp.
+// Stream directly via ffmpeg when a direct SoundCloud streamUrl is available.
+// Throws if no streamUrl (only free sources supported: SoundCloud).
 async function createResource(track, seekSeconds = 0, volume = 100) {
   const seekArgs = seekSeconds > 0 ? ["-ss", String(seekSeconds)] : [];
-  let ytdlp = null;
   let ffmpeg;
-  let closedByPlayer = false;
 
-  if (track.streamUrl) {
-    ffmpeg = spawn(ffmpegPath, [
-      "-reconnect", "1",
-      "-reconnect_streamed", "1",
-      "-reconnect_delay_max", "5",
-      ...seekArgs,
-      "-i", track.streamUrl,
-      "-loglevel", "error",
-      "-f", "s16le",
-      "-ar", "48000",
-      "-ac", "2",
-      "pipe:1"
-    ]);
-  } else {
-    ytdlp = spawn(ytDlpPath, [
-      ...ytDlpBaseArgs,
-      "-f", "bestaudio/best",
-      "-o", "-",
-      track.url
-    ], { stdio: ["ignore", "pipe", "pipe"] });
-    ffmpeg = spawn(ffmpegPath, [
-      "-i", "pipe:0",
-      ...seekArgs,
-      "-loglevel", "error",
-      "-f", "s16le",
-      "-ar", "48000",
-      "-ac", "2",
-      "pipe:1"
-    ]);
-
-    let ytdlpStderr = "";
-    ytdlp.stderr.on("data", (chunk) => {
-      ytdlpStderr += chunk.toString();
-    });
-    ytdlp.on("error", (error) => {
-      console.error("yt-dlp process error:", error.message);
-      if (!ffmpeg.stdin.destroyed) ffmpeg.stdin.destroy(error);
-    });
-    ytdlp.on("close", (code) => {
-      if (!closedByPlayer && code && code !== 0) {
-        console.error(`yt-dlp exited (${code}):`, ytdlpStderr.trim());
-      }
-    });
-    ffmpeg.stdin.on("error", () => {});
-    ytdlp.stdout.on("error", () => {});
-    ytdlp.stdout.pipe(ffmpeg.stdin);
+  if (!track.streamUrl) {
+    throw new Error("No stream URL available - only SoundCloud free sources supported");
   }
+
+  ffmpeg = spawn(ffmpegPath, [
+    "-reconnect", "1",
+    "-reconnect_streamed", "1",
+    "-reconnect_delay_max", "5",
+    ...seekArgs,
+    "-i", track.streamUrl,
+    "-loglevel", "error",
+    "-f", "s16le",
+    "-ar", "48000",
+    "-ac", "2",
+    "pipe:1"
+  ]);
 
   ffmpeg.stdout.on("error", () => {});
   ffmpeg.stderr.on("data", (chunk) => {
-    if (closedByPlayer) return;
     const msg = chunk.toString().trim();
     if (msg) console.error("ffmpeg error:", msg);
   });
   ffmpeg.on("error", (error) => {
     console.error("ffmpeg process error:", error.message);
-    if (ytdlp && !ytdlp.killed) ytdlp.kill();
   });
   ffmpeg.stdout.on("close", () => {
-    closedByPlayer = true;
-    if (!ffmpeg.killed) ffmpeg.kill();
-    if (ytdlp && !ytdlp.killed) ytdlp.kill();
+    // cleanup
   });
 
   const resource = createAudioResource(ffmpeg.stdout, { inputType: StreamType.Raw, inlineVolume: true });
@@ -514,6 +448,7 @@ async function playNext(guildId, forcedTrack, seekSeconds = 0) {
   state.current = track;
   state.seekOffset = seekSeconds;
   try {
+    console.log(`Playing [SoundCloud] ${track.title} (seek=${seekSeconds}s)`);
     const resource = await createResource(track, seekSeconds, state.volume);
     state.currentResource = resource;
     state.audioPlayer.play(resource);
@@ -779,24 +714,9 @@ client.on("interactionCreate", async (interaction) => {
   }
 });
 
-const BOT_NAME = "Leon";
-
-async function enforceBotName(guild) {
-  try {
-    const updates = { bio: null };
-    if (guild.members.me?.nickname !== BOT_NAME) {
-      updates.nick = BOT_NAME;
-    }
-    await guild.members.editMe(updates);
-  } catch (error) {
-    console.warn(`Could not update profile in ${guild.name}:`, error.message);
-  }
-}
-
 client.on("guildCreate", async (guild) => {
   try {
     await guild.commands.set(commands);
-    await enforceBotName(guild);
     console.log(`Synced slash commands to new guild: ${guild.name} (${guild.id})`);
   } catch (error) {
     console.warn(`Could not sync commands to guild ${guild.id}:`, error.message);
@@ -807,24 +727,6 @@ client.on("error", (error) => console.error("Discord client error:", error));
 client.once("clientReady", async () => {
   getSoundCloudClientId().catch((err) => console.warn("SoundCloud client_id prewarm skipped:", err.message));
   try {
-    if (client.user.username !== BOT_NAME) {
-      await client.user.setUsername(BOT_NAME).catch((err) => {
-        console.warn("Global username update skipped:", err.message);
-        // Retry every 15 minutes until Discord's username rate limit clears.
-        const retryTimer = setInterval(async () => {
-          if (client.user.username === BOT_NAME) {
-            clearInterval(retryTimer);
-            return;
-          }
-          try {
-            await client.user.setUsername(BOT_NAME);
-            console.log(`Global username updated to ${BOT_NAME}.`);
-            clearInterval(retryTimer);
-          } catch {}
-        }, 15 * 60_000);
-        retryTimer.unref?.();
-      });
-    }
     await client.application.fetch();
     const fetched = await client.application.emojis.fetch();
     for (const emoji of fetched.values()) {
@@ -835,14 +737,9 @@ client.once("clientReady", async () => {
     console.warn("Could not fetch application emojis:", error.message);
   }
   try {
-    await Promise.all(
-      client.guilds.cache.map(async (guild) => {
-        await guild.commands.set(commands);
-        await enforceBotName(guild);
-      })
-    );
+    await Promise.all(client.guilds.cache.map((guild) => guild.commands.set(commands)));
     await client.application.commands.set([]);
-    console.log(`Synced slash commands and Leon name to ${client.guilds.cache.size} guild(s).`);
+    console.log(`Synced slash commands to ${client.guilds.cache.size} guild(s).`);
   } catch (error) {
     console.warn("Could not sync guild commands:", error.message);
   }
