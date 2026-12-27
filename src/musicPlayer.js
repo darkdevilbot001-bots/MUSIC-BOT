@@ -335,6 +335,7 @@ async function playNext(guildId) {
           let lastClientError = null;
 
           for (const client of PLAYER_CLIENTS) {
+            console.log(`[music:${guildId}] Trying yt-dlp player_client=${client}...`);
             const ytArgs = [
               track.url,
               '--no-playlist',
@@ -346,7 +347,7 @@ async function playNext(guildId) {
             ];
             if (cookiePath) ytArgs.push('--cookies', cookiePath);
             try {
-              const output = await ytdlp.execPromise(ytArgs);
+              const output = await ytdlp.execPromise(ytArgs, { timeout: 20_000 });
               const url = (output || '').trim().split(/\s+/)[0];
               if (url && url.startsWith('http')) {
                 directUrl = url;
@@ -356,7 +357,11 @@ async function playNext(guildId) {
               lastClientError = new Error(`Empty output for ${client}`);
             } catch (clientErr) {
               lastClientError = clientErr;
-              console.log(`[music:${guildId}] player_client=${client} failed: ${clientErr.message.split('\n')[0]}`);
+              const detail = String(clientErr?.message || clientErr)
+                .split(/\r?\n/)
+                .map((line) => line.trim())
+                .find(Boolean) || 'No error details returned';
+              console.log(`[music:${guildId}] player_client=${client} failed: ${detail.slice(0, 300)}`);
             }
           }
 
