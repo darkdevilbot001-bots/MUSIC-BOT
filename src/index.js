@@ -67,7 +67,9 @@ const hasYoutubeCookies = existsSync(cookiesPath);
 const ytDlpBaseArgs = [
   "--js-runtimes", `node:${process.execPath}`,
   "--no-playlist",
-  ...(hasYoutubeCookies ? ["--cookies", cookiesPath] : [])
+  ...(hasYoutubeCookies
+    ? ["--cookies", cookiesPath]
+    : ["--extractor-args", "youtube:player_client=android_vr,ios"])
 ];
 
 const players = new Map();
@@ -184,14 +186,14 @@ async function getSoundCloudClientId(forceRefresh = false) {
 // Fast SoundCloud API v2 search (<1s) returning metadata and a direct ffmpeg-playable stream URL.
 async function resolveSoundCloud(query) {
   let cid = await getSoundCloudClientId();
-  let res = await fetch(`https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(query)}&limit=1&client_id=${cid}`);
+  let res = await fetch(`https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(query)}&limit=5&client_id=${cid}`);
   if (res.status === 401 || res.status === 403) {
     cid = await getSoundCloudClientId(true);
-    res = await fetch(`https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(query)}&limit=1&client_id=${cid}`);
+    res = await fetch(`https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(query)}&limit=5&client_id=${cid}`);
   }
   if (!res.ok) throw new Error(`SoundCloud search HTTP ${res.status}`);
   const data = await res.json();
-  const track = data.collection?.[0];
+  const track = (data.collection || []).find((t) => t?.media?.transcodings?.length) || data.collection?.[0];
   if (!track) throw new Error("No track found on SoundCloud");
 
   const transcoding = track.media?.transcodings?.find((x) => x.format?.protocol === "progressive") || track.media?.transcodings?.[0];
@@ -228,7 +230,9 @@ async function resolveTrack(query) {
       const resolved = await resolveSoundCloud(query);
       trackCache.set(cacheKey, { track: resolved, expiresAt: Date.now() + 5 * 60_000 });
       return { ...resolved };
-    } catch {}
+    } catch (err) {
+      console.warn("SoundCloud fast lookup missed:", err.message);
+    }
   }
 
   const candidates = isUrl ? [query] : [`ytsearch1:${query}`, `scsearch1:${query}`];
