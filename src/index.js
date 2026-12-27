@@ -8,6 +8,7 @@ const {
   MessageFlags,
   SlashCommandBuilder,
 } = require('discord.js');
+const { createHealthServer } = require('./healthServer');
 const music = require('./musicPlayer');
 
 const commands = [
@@ -198,8 +199,24 @@ async function handleCommand(interaction) {
 const token = process.env.DISCORD_TOKEN?.trim();
 if (!token) throw new Error('DISCORD_TOKEN is required.');
 
+const port = process.env.PORT === undefined ? 10000 : Number(process.env.PORT);
+if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  throw new Error('PORT must be a valid TCP port from 1 to 65535.');
+}
+
 const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates],
+});
+
+const server = createHealthServer(() => client.isReady());
+
+server.on('error', (error) => {
+  console.error('Health server failed:', error);
+  client.destroy();
+  process.exitCode = 1;
+});
+server.listen(port, '0.0.0.0', () => {
+  console.log(`Health endpoint listening on 0.0.0.0:${port}/healthz`);
 });
 
 client.once(Events.ClientReady, async (readyClient) => {

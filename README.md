@@ -22,12 +22,13 @@ The player uses the existing `play-dl` and `yt-dlp` playback/fallback logic. Pla
 
 ## Render setup
 
-Use a **Background Worker**. This bot connects to Discord's Gateway and does not need a website or `PORT`.
+The recommended Render service is a **Background Worker**, which does not need an exposed port. If you are using a **Web Service**, the bot binds to `0.0.0.0:$PORT` (default `10000`) and exposes only a `/healthz` JSON endpoint for Render's port check; it has no webpage or dashboard.
 
 1. Connect this repository's `main` branch in Render.
 2. Set **Build Command** to `npm ci` and **Start Command** to `npm start`.
-3. Add `DISCORD_TOKEN` in the Render Environment settings.
-4. Deploy and check the worker logs for `slash commands registered`.
+3. Add `DISCORD_TOKEN` in the Render Environment settings. For a Web Service, also set `PORT=10000` (or use Render's assigned port).
+4. Optionally set the Web Service health check path to `/healthz`.
+5. Deploy and check the logs for `slash commands registered`.
 
 `YOUTUBE_COOKIES` and `YTDLP_PATH` are optional. Only configure cookies you are authorized to use, as a private Render environment variable or secret file; never commit cookies or tokens. The player downloads a Linux `yt-dlp` binary at runtime if one is not already present. Queue state resets when Render restarts the worker.
 
