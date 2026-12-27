@@ -1,12 +1,13 @@
-async function searchMusic(query, searchProvider) {
+async function searchMusic(query, searchYouTube, searchSoundCloud) {
   try {
-    const results = await searchProvider(query, { limit: 10, source: { youtube: 'video' } });
+    const results = await searchYouTube(query);
     if (results?.length) {
       return results
         .map((result) => ({
           title: result.title || 'YouTube Track',
-          url: result.url,
-          duration: result.durationRaw || 'Video',
+          url: result.webpage_url || result.url || (result.id ? `https://www.youtube.com/watch?v=${result.id}` : null),
+          duration: result.duration_string || result.durationRaw || 'Video',
+          thumbnail: result.thumbnail || null,
         }))
         .filter((result) => result.url);
     }
@@ -15,7 +16,7 @@ async function searchMusic(query, searchProvider) {
   }
 
   try {
-    const results = await searchProvider(query, { limit: 10, source: { soundcloud: 'tracks' } });
+    const results = await searchSoundCloud(query);
     return (results || [])
       .map((result) => ({
         title: result.name || result.title || 'Audio Track',

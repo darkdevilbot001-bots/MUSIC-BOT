@@ -13,6 +13,7 @@ let ytdlp = new YTDlpWrap(defaultYtDlpPath);
 
 // Cookie file paths — Render Secret File path or local project root
 const COOKIE_PATHS = [
+  path.resolve('/etc/secrets/cookies.txt'),          // Render Secret File
   path.resolve('cookies.txt'),                        // Render Secret File / local root
   path.resolve('tools', 'yt-cookies.txt'),            // Written from env var
 ];
@@ -704,7 +705,33 @@ function status(guildId) {
 
 async function search(query) {
   await initPlayDl();
-  return searchMusic(query, (searchQuery, options) => play.search(searchQuery, options));
+  return searchMusic(
+    query,
+    async (searchQuery) => {
+      await ensureYtDlp();
+      const args = [
+        `ytsearch10:${searchQuery}`,
+        '--dump-single-json',
+        '--flat-playlist',
+        '--skip-download',
+        '--ignore-errors',
+        '--no-warnings',
+        '--ignore-config',
+      ];
+      const cookiePath = ensureCookiesFile();
+      if (cookiePath) args.push('--cookies', cookiePath);
+
+      const output = await ytdlp.execPromise(args);
+      let result;
+      try {
+        result = JSON.parse(output);
+      } catch (error) {
+        throw new Error('yt-dlp returned invalid YouTube search results.', { cause: error });
+      }
+      return result.entries || [];
+    },
+    (searchQuery) => play.search(searchQuery, { limit: 10, source: { soundcloud: 'tracks' } }),
+  );
 }
 
 function stop(guildId) {

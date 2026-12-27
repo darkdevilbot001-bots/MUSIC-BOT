@@ -12,7 +12,7 @@ This is a standalone slash-command bot using the existing D4C music player from 
 - `/autoplay mood` — start continuous music for a mood or search phrase
 - `/leave` — disconnect and clear the queue
 
-Text searches and autocomplete prefer YouTube, then fall back to SoundCloud. Playback uses the existing `play-dl` and `yt-dlp` fallback logic. Availability can vary by provider and hosting network; check the Render logs if a source is unavailable.
+Text searches and autocomplete use `yt-dlp` for YouTube results, then fall back to SoundCloud if YouTube search fails. Playback uses the existing `play-dl` and `yt-dlp` fallback logic. Availability can vary by provider and hosting network; check the Render logs if a source is unavailable.
 
 ## Discord setup
 
@@ -30,6 +30,6 @@ The recommended Render service is a **Background Worker**, which does not need a
 4. Optionally set the Web Service health check path to `/healthz`.
 5. Deploy and check the logs for `slash commands registered`.
 
-`YOUTUBE_COOKIES` and `YTDLP_PATH` are optional. Only configure cookies you are authorized to use, as a private Render environment variable or secret file; never commit cookies or tokens. The player downloads a Linux `yt-dlp` binary at runtime if one is not already present. Queue state resets when Render restarts the worker.
+`YOUTUBE_COOKIES` and `YTDLP_PATH` are optional. To provide cookies as a Render Secret File, name it `cookies.txt`; the bot checks `/etc/secrets/cookies.txt` and the service root. Only use cookies you are authorized to use; never commit them or paste them into chat. The player downloads a Linux `yt-dlp` binary at runtime if one is not already present. Queue state resets when Render restarts the worker.
 
 For local development, copy `.env.example` to `.env`, set `DISCORD_TOKEN`, then run `npm ci` and `npm start`.
